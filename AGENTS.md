@@ -6,6 +6,8 @@ Ministry Map is an internal tool for **Joy of Being House Church** leaders to vi
 
 The tool replaces a hand-drawn paper document where names are arranged by engagement tier and lines are drawn between people to represent connections.
 
+Leaders work in **sessions** — each ministry meeting starts a new session, and all connections and action items created during the meeting are tagged with that session. Past sessions can be viewed in read-only mode or reopened for editing (which records an audit note).
+
 ## Key Concepts
 
 ### Tiers (engagement levels, top to bottom)
@@ -26,18 +28,21 @@ D-Group members are organized into named groups (e.g., "Jake's Group"). Each gro
 
 ### Connections
 
-A connection represents a relational touchpoint between two people during a given scope. Connections have:
-- **Type**: `established` (already happened) or `planned` (goal for this month)
-- **Scope**: connections belong to a specific scope which can be opened and then closed. Similar to a sprint in software story planning
+A connection represents a relational touchpoint between two people during a meeting session. Connections have:
+- **Type**: `established` (already happened) or `planned` (goal for the near future)
+- **Scope**: connections belong to a specific session (`session_id` FK, nullable for pre-session legacy data)
 - A connection is undirected (A↔B, not A→B)
+- Only `established` connections contribute to a person's color-coded connection count
 
-### Monthly Cycle
+### Session Cycle
 
-Leaders meet monthly to review and create the map. The workflow is:
-1. Start a new month (a new sprint)
-2. Draw connections on the map during the meeting
-3. Identify unconnected people and assign action items
-4. At end of meeting, snapshot and archive
+Leaders meet regularly to review and create the map. The workflow is:
+1. Start a new session (records the start timestamp)
+2. Draw connections on the map and add action items during the meeting
+3. Identify unconnected people and assign follow-ups
+4. Close the session at the end of the meeting — it remains viewable and editable
+
+Only one session may be open at a time. Reopening a past session in edit mode automatically writes a timestamped audit note to that session's edit log.
 
 ### Action Items
 
@@ -86,23 +91,25 @@ CREATE TABLE groups (
   created_at TEXT DEFAULT (datetime('now'))
 );
 
--- Month-scoped connections
+-- Session-scoped connections
 CREATE TABLE connections (
   id TEXT PRIMARY KEY,
   source_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
   target_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
   type TEXT NOT NULL CHECK (type IN ('established', 'planned')),
-  month_key TEXT NOT NULL,  -- e.g., '2026-04'
+  session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+  month_key TEXT NOT NULL,  -- legacy; auto-set server-side from current date
   note TEXT DEFAULT '',
   created_by TEXT DEFAULT '',  -- leader who drew the connection
   created_at TEXT DEFAULT (datetime('now')),
   UNIQUE(source_id, target_id, month_key)
 );
 
--- Action items
+-- Action items (also session-scoped via nullable FK)
 CREATE TABLE action_items (
   id TEXT PRIMARY KEY,
   person_id TEXT REFERENCES people(id) ON DELETE CASCADE,
+  session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
   text TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done')),
   due_date TEXT,
@@ -120,11 +127,22 @@ CREATE TABLE tier_history (
   changed_at TEXT DEFAULT (datetime('now'))
 );
 
-CREATE TABLE monthly_snapshots (
+-- Ministry meeting sessions
+CREATE TABLE sessions (
   id TEXT PRIMARY KEY,
-  month_key TEXT NOT NULL UNIQUE,
-  snapshot_data TEXT NOT NULL,  -- JSON blob of people + connections + actions state
+  name TEXT NOT NULL DEFAULT '',
+  started_at TEXT DEFAULT (datetime('now')),
+  closed_at TEXT,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
   created_at TEXT DEFAULT (datetime('now'))
+);
+
+-- Audit log of edits to closed sessions
+CREATE TABLE session_edits (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  note TEXT NOT NULL DEFAULT '',
+  edited_at TEXT DEFAULT (datetime('now'))
 );
 
 -- Simple auth
@@ -149,18 +167,22 @@ POST   /api/groups              — create group
 PUT    /api/groups/:id          — update group
 DELETE /api/groups/:id          — delete group
 
-GET    /api/connections?month=  — list for month
-POST   /api/connections         — create connection
-DELETE /api/connections/:id     — remove connection
+GET    /api/connections?session_id=  — list for a session
+POST   /api/connections               — create connection (server sets month_key)
+DELETE /api/connections/:id           — remove connection
 
-GET    /api/actions             — list all (query: ?status=&person_id=)
+GET    /api/actions             — list all (query: ?status=&person_id=&session_id=)
 POST   /api/actions             — create action
 PUT    /api/actions/:id         — update (toggle status, edit text)
 DELETE /api/actions/:id         — delete action
 
-POST   /api/months/close        — snapshot current month, increment active month
-GET    /api/months              — list all months with summary stats
-GET    /api/months/:key         — get snapshot for a specific month
+GET    /api/sessions            — list all sessions with conn/action counts
+GET    /api/sessions/active     — current open session, or null
+GET    /api/sessions/:id        — session detail + nested connections/actions/notes
+POST   /api/sessions            — start a new session
+PUT    /api/sessions/:id        — update name or close the session
+POST   /api/sessions/:id/note   — append an edit note (audit trail)
+DELETE /api/sessions/:id        — delete a session (unlinks its data)
 
 GET    /api/people/:id/history  — tier change history for a person
 
@@ -171,7 +193,7 @@ POST   /api/leaders             — create leader
 
 ## UI Structure
 
-### Three main tabs
+### Four main tabs
 
 1. **Ministry Map** — structured SVG layout:
    - D-Group boxes at top, organized by named groups
@@ -197,6 +219,11 @@ POST   /api/leaders             — create leader
    - Checkbox to mark done
    - Sorted: open items first, then completed
 
+4. **Sessions** — meeting lifecycle:
+   - Active session card (Start / Close buttons)
+   - Past session list with View (read-only) and Edit buttons
+   - Deleting a session unlinks its data (ON DELETE SET NULL) rather than removing it
+
 ### Modals
 - Add/Edit Person (name, gender, tier, group if D-Group, description)
 - Add Action Item (text, linked person, due date)
@@ -214,17 +241,18 @@ POST   /api/leaders             — create leader
 ## Important Behaviors
 
 - When a person's tier changes, log it in `tier_history` automatically
-- Connections are **scoped** — each meeting starts fresh
+- Connections are **session-scoped** — each meeting starts with a blank map
+- Only `established` connections contribute to the color-coded connection count (planned connections do not)
 - The "Not Yet Connected" panel should exclude Intercede tier (those are prayer-only)
 - D-Group members without a `groupId` go into an "Unassigned" box on the map
 - The map SVG height is computed dynamically based on how many people are in each tier row
 - Connection paths use quadratic bezier curves with perpendicular offsets to avoid overlap
-- Past months should be viewable in **read-only** mode
+- Past sessions are viewable in **read-only** mode; opening them in edit mode records a timestamped audit note
 
 ## Testing Notes
 
 - Seed data comes from a real ministry chart with ~60 people across all tiers
 - D-Group assignments in seed data are approximate — the user will correct them
 - Test with the "All" gender filter (both guys and ladies visible) since it produces the most crowded layout
-- Verify connections persist correctly across month boundaries
+- Verify only one session can be open at a time (server returns 409 if you try to start a second)
 - Verify tier changes log to history when editing a person

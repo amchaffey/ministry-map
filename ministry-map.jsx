@@ -3,7 +3,7 @@ import * as d3 from "d3";
 
 const TIERS = {
   dgroup: { label: "D-Group", order: 0 },
-  invest: { label: "Invest", desc: "Committed attenders", order: 1 },
+  invest: { label: "Invest", desc: "Attenders", order: 1 },
   involve: { label: "Involve", desc: "Have attended", order: 2 },
   invite: { label: "Invite", desc: "Want to invite", order: 3 },
   intercede: { label: "Intercede", desc: "Praying for", order: 4 },

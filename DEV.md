@@ -33,20 +33,21 @@ The Vite dev server proxies `/api/*` → `http://localhost:3001`, so CORS is not
 ```
 /client          Vite + React frontend
   /src
-    /api         fetch wrappers (api.people, api.groups, …)
-    /components  MapTab, PeopleTab, ActionsTab, Modal, PersonForm, Icons
+    /api         fetch wrappers (api.people, api.groups, api.sessions, …)
+    /components  MapTab, PeopleTab, ActionsTab, SessionsTab, Modal, PersonForm, Icons
     App.jsx      root component — state + handlers
     main.jsx     React entry point
   index.html
   vite.config.js
 
-/server          Express + better-sqlite3 backend
+/server          Express + node:sqlite backend
   /db
     schema.sql   CREATE TABLE statements (idempotent)
-    database.js  opens DB, runs schema
+    database.js  opens DB, runs schema, applies column migrations
+    utils.js     shared server helpers (toUTC timestamp normalizer)
     seed.js      inserts initial 60-person chart
     ministry.db  created at runtime (git-ignored)
-  /routes        people, groups, connections, actions, months
+  /routes        people, groups, connections, actions, sessions
   index.js       Express entry point (port 3001)
 
 /shared
@@ -54,6 +55,28 @@ The Vite dev server proxies `/api/*` → `http://localhost:3001`, so CORS is not
 
 package.json     root workspace scripts (concurrently)
 ```
+
+## Sessions model
+
+A **session** represents a single ministry meeting. All connections and action
+items created during a session are tagged with that session's `id`. The UI has
+three session states:
+
+| State | `activeSession` | `viewCtx` | Behavior |
+|-------|-----------------|-----------|----------|
+| Idle | `null` | `null` | Map is blank. Start a new session to begin recording. |
+| Live | `{...}` | `null` | New connections/actions are tagged with the active session. |
+| View | any | `{ mode:'view', session }` | Map shows a past session — read-only. |
+| Edit | any | `{ mode:'edit', session }` | Map shows a past session — editable, with an auto-added audit note. |
+
+Only one session may be `open` at a time (enforced in `POST /api/sessions`).
+Closing a session sets `closed_at` to the current time and leaves the data in
+place. Deleting a session removes its edit history but sets `session_id = NULL`
+on the connections and action items it owned (ON DELETE SET NULL).
+
+Each past session row in the Sessions tab has a View button (read-only) and an
+Edit button (re-opens the session for editing and records a timestamped edit
+note on the session's audit log).
 
 ## API summary
 
@@ -68,19 +91,69 @@ package.json     root workspace scripts (concurrently)
 | POST | /api/groups | Create group |
 | PUT | /api/groups/:id | Update group |
 | DELETE | /api/groups/:id | Delete (clears group_id on members) |
-| GET | /api/connections?month= | List connections for a month |
-| POST | /api/connections | Create connection |
+| GET | /api/connections?session_id= | List connections for a session |
+| POST | /api/connections | Create connection (server sets month_key internally) |
 | DELETE | /api/connections/:id | Remove connection |
-| GET | /api/actions | List actions (`?status=` `?person_id=`) |
+| GET | /api/actions | List actions (`?status=` `?person_id=` `?session_id=`) |
 | POST | /api/actions | Create action |
 | PUT | /api/actions/:id | Update / toggle status |
 | DELETE | /api/actions/:id | Delete action |
-| POST | /api/months/close | Snapshot current month |
-| GET | /api/months | List snapshots |
-| GET | /api/months/:key | Read a past snapshot |
+| GET | /api/sessions | List all sessions (with conn/action counts) |
+| GET | /api/sessions/active | Current open session, or null |
+| GET | /api/sessions/:id | Full session detail (connections + actions + edit notes) |
+| POST | /api/sessions | Start a new session |
+| PUT | /api/sessions/:id | Update name or close the session |
+| POST | /api/sessions/:id/note | Append an edit note (audit trail) |
+| DELETE | /api/sessions/:id | Delete a session (cascades edit notes; unlinks data) |
+
+## Documentation Agent
+
+The project includes an AI-powered documentation agent that automatically adds file headers and
+inline comments to source files after each commit.
+
+### Setup (one-time)
+
+```bash
+# 1. Add your Anthropic API key to your shell profile (~/.bashrc or ~/.zshrc)
+export ANTHROPIC_API_KEY="sk-ant-..."
+
+# 2. Ensure the post-commit hook is executable (already done if you cloned fresh)
+chmod +x .git/hooks/post-commit
+```
+
+The hook runs automatically after every `git commit`. It skips itself on the follow-up
+documentation commit (commits containing `[skip docs]` in the message).
+
+### Manual commands
+
+```bash
+npm run docs             # document files changed in the last commit
+npm run docs:dry         # preview what would change without writing
+npm run docs:file -- shared/types.js   # document a single file on demand
+```
+
+### How it works
+
+1. `post-commit` hook reads the latest commit message
+2. If it contains `[skip docs]`, exits immediately (recursion guard)
+3. Otherwise calls `node scripts/doc-agent.mjs`
+4. The agent gets the list of changed `.js`/`.jsx`/`.sql` files from `git diff HEAD~1 HEAD`
+5. For each file, sends the content to Claude with a structured prompt (`scripts/doc-agent-prompt.md`)
+6. Writes the documented version back to disk
+7. Creates a follow-up commit: `docs: auto-update file documentation [skip docs]`
+
+If `ANTHROPIC_API_KEY` is not set, the agent exits silently and the original commit is unaffected.
 
 ## Notes
 
-- Connections are month-scoped. The current month key is computed client-side (`YYYY-MM`).
+- Connections are session-scoped via the `session_id` FK. The legacy `month_key`
+  column is still present on the table and populated server-side from the
+  current date — it exists only to feed the `UNIQUE(source_id, target_id,
+  month_key)` constraint that blocks accidental duplicates within a meeting.
 - Tier changes are automatically logged in `tier_history` when `PUT /api/people/:id` detects a change.
+- The "connection count" badge on a person ignores `planned` connections — only
+  `established` connections contribute to the color heat scale.
+- All server timestamps are normalized to ISO-8601 UTC via `server/db/utils.js`
+  before being sent to the client. This avoids SQLite's ambiguous
+  `"YYYY-MM-DD HH:MM:SS"` format being parsed as local time by the browser.
 - The DB file (`server/db/ministry.db`) is git-ignored. Seed again after deleting it.

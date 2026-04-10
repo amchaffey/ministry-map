@@ -5,9 +5,14 @@
     "dev": "concurrently -n server,client -c cyan,magenta \"npm run dev:server\" \"npm run dev:client\"",
     "dev:server": "cd server && npm run dev",
     "dev:client": "cd client && npm run dev",
-    "install:all": "npm install && cd server && npm install && cd ../client && npm install"
+    "install:all": "npm install && cd server && npm install && cd ../client && npm install",
+    "docs": "node scripts/doc-agent.mjs",
+    "docs:all": "node scripts/doc-agent.mjs --all",
+    "docs:dry": "node scripts/doc-agent.mjs --dry-run",
+    "docs:file": "node scripts/doc-agent.mjs --file"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "^0.39.0",
     "concurrently": "^8.2.2"
   }
 }
