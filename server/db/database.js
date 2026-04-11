@@ -34,10 +34,11 @@ import { dirname, join } from 'path';
 // it to an OS path, then dirname strips the filename — same as `dirname(argv[0])` in C.
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-// Open (or create) the database file at server/db/ministry.db.
-// The options object enables foreign key constraint enforcement — SQLite
-// disables FK checks by default for backwards compatibility.
-const db = new DatabaseSync(join(__dirname, 'ministry.db'), {
+// Open (or create) the database file. In production (Fly.io), DATABASE_PATH
+// points to a persistent volume (e.g. /data/ministry.db) so data survives
+// container restarts. In development it defaults to server/db/ministry.db.
+const DB_PATH = process.env.DATABASE_PATH || join(__dirname, 'ministry.db');
+const db = new DatabaseSync(DB_PATH, {
   enableForeignKeyConstraints: true,
 });
 

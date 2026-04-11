@@ -24,8 +24,13 @@
  * to `cargo watch` in the Rust ecosystem.
  */
 
-import express from 'express';
-import cors    from 'cors';
+import express              from 'express';
+import cors                 from 'cors';
+import { join }             from 'path';
+import { fileURLToPath }    from 'url';
+import { dirname }          from 'path';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // Each router module handles all CRUD operations for one domain entity.
 import peopleRouter      from './routes/people.js';
@@ -66,6 +71,17 @@ app.use('/api/sessions',    sessionsRouter);
 // Simple liveness check — useful for health monitoring or confirming the
 // server is reachable before running scripts.
 app.get('/api/health', (_req, res) => res.json({ ok: true }));
+
+// ── Static file serving (production) ─────────────────────────────────────────
+// In production the React client is pre-built to ../client/dist. Serve those
+// files as static assets and fall back to index.html for any non-API route so
+// that client-side routing works correctly. In development, Vite's dev server
+// handles this instead.
+if (process.env.NODE_ENV === 'production') {
+  const clientDist = join(__dirname, '..', 'client', 'dist');
+  app.use(express.static(clientDist));
+  app.get('*', (_req, res) => res.sendFile(join(clientDist, 'index.html')));
+}
 
 // ── Error handler ─────────────────────────────────────────────────────────────
 // A four-argument middleware `(err, req, res, next)` is Express's convention

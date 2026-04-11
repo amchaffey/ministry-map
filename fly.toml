@@ -1,0 +1,27 @@
+# fly.toml — Fly.io deployment configuration for Ministry Map
+# Docs: https://fly.io/docs/reference/configuration/
+
+app = "ministry-map"
+primary_region = "ord"  # Chicago — change to your nearest region if desired
+
+[build]
+
+[env]
+  NODE_ENV = "production"
+  PORT     = "8080"
+
+[http_service]
+  internal_port        = 8080
+  force_https          = true
+  auto_stop_machines   = "stop"
+  auto_start_machines  = true
+  min_machines_running = 0
+
+[[vm]]
+  size = "shared-cpu-1x"
+
+# Persistent volume — SQLite database lives here across deploys/restarts.
+# Created once with: fly volumes create ministry_data --size 1
+[[mounts]]
+  source      = "ministry_data"
+  destination = "/data"

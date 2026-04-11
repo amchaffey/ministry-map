@@ -106,6 +106,69 @@ note on the session's audit log).
 | POST | /api/sessions/:id/note | Append an edit note (audit trail) |
 | DELETE | /api/sessions/:id | Delete a session (cascades edit notes; unlinks data) |
 
+## Deploying to Fly.io (free tier)
+
+Fly.io hosts the app on a persistent container with a 1 GB SQLite volume — no
+credit card required for the free allowance.
+
+### One-time setup
+
+```bash
+# 1. Install the Fly CLI (if not already installed)
+#    Windows: winget install -e --id Fly.flyctl
+#    macOS:   brew install flyctl
+
+# 2. Sign up / log in
+fly auth signup      # or: fly auth login
+
+# 3. Create the app (only run once — picks up fly.toml for config)
+fly apps create ministry-map
+
+# 4. Create the persistent 1 GB volume for SQLite
+fly volumes create ministry_data --region ord --size 1
+
+# 5. Deploy
+fly deploy
+```
+
+After the first deploy, open the live URL printed by `fly deploy`, then seed
+the database:
+
+```bash
+# Run the seed script inside the running container
+fly ssh console -C "node /app/server/db/seed.js"
+```
+
+### Subsequent deploys
+
+```bash
+fly deploy
+```
+
+That's it — Fly rebuilds the Docker image, swaps in the new container, and
+the SQLite volume stays mounted at `/data/ministry.db`.
+
+### Useful commands
+
+```bash
+fly status           # app health and machine state
+fly logs             # live server logs
+fly ssh console      # shell into the running container
+fly volumes list     # confirm the volume is mounted
+```
+
+### Environment variables
+
+| Variable        | Value in production       | Purpose                        |
+|-----------------|---------------------------|--------------------------------|
+| `NODE_ENV`      | `production`              | Enables static file serving    |
+| `DATABASE_PATH` | `/data/ministry.db`       | Points SQLite to the volume    |
+| `PORT`          | `8080`                    | Internal HTTP port             |
+
+These are set in `fly.toml` and the `Dockerfile` — no manual configuration needed.
+
+---
+
 ## Documentation Agent
 
 The project includes an AI-powered documentation agent that automatically adds file headers and

@@ -90,8 +90,9 @@ export default function MapTab({
   // is in progress, or null when idle. It drives the ghost icon position and
   // the drop-zone highlight. Using React state here (not a ref) because changes
   // to it need to trigger re-renders (to move the ghost icon and highlight zones).
-  const [dragState, setDragState] = useState(null);
-  const [hoverZone, setHoverZone] = useState(null);
+  const [dragState,      setDragState]      = useState(null);
+  const [hoverZone,      setHoverZone]      = useState(null);
+  const [panelCollapsed, setPanelCollapsed] = useState(false);
 
   // Refs for drag bookkeeping that must NOT trigger re-renders when changed:
   const hasDragMoved  = useRef(false);  // true once mouse moves > DRAG_THRESHOLD px
@@ -129,6 +130,10 @@ export default function MapTab({
   useEffect(() => {
     live.current = { people, personOrder, selectedId, connectMode, onUpdatePerson, saveOrder };
   }); // no dependency array = runs after every render
+
+  // Auto-expand the side panel whenever the user clicks a person so the
+  // connections list is always immediately visible after selection.
+  useEffect(() => { if (selectedId) setPanelCollapsed(false); }, [selectedId]);
 
   const zonesRef = useRef([]); // drop-zone bounding boxes, kept in sync with layout
 
@@ -669,78 +674,118 @@ export default function MapTab({
       </div>
 
       {/* ── Side panel ── */}
-      {/* Shows selected person's connections, or an "unconnected people" warning list */}
-      {selectedPerson ? (
-        <div style={{ width: 250, background: '#fff', borderLeft: '1px solid #eee', padding: 16, overflow: 'auto', flexShrink: 0 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-            <h3 style={{ margin: 0, fontSize: 16, fontFamily: "'Newsreader',serif" }}>{selectedPerson.name}</h3>
-            <button onClick={() => setSelectedId(null)}
-              style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#888', fontSize: 16 }}>✕</button>
-          </div>
-          <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>
-            {TIERS[selectedPerson.tier]?.label}
-            {selectedPerson.tier === 'dgroup' && selectedPerson.groupId
-              ? ` · ${groups.find((g) => g.id === selectedPerson.groupId)?.name ?? ''}`
-              : ''}
-            {' · '}{selectedPerson.gender === 'guys' ? 'Guys' : 'Ladies'}
-          </div>
-          {selectedPerson.description && (
-            <p style={{ fontSize: 12, color: '#666', margin: '6px 0', fontStyle: 'italic' }}>
-              {selectedPerson.description}
-            </p>
-          )}
-          <button onClick={() => openEdit(selectedPerson)}
-            style={{ fontSize: 12, color: '#4a7fb5', background: 'none', border: 'none',
-                     cursor: 'pointer', padding: 0, marginBottom: 12 }}>
-            Edit details →
-          </button>
+      {/* Shows selected person's connections, or an "unconnected people" warning list.
+          Collapses to a narrow tab when panelCollapsed is true. */}
+      {(selectedPerson || unconnected.length > 0) && (() => {
+        const isPerson = !!selectedPerson;
+        const bg       = isPerson ? '#fff'     : '#fffaf3';
+        const border   = isPerson ? '#eee'     : '#f0e6d8';
+        const label    = isPerson ? selectedPerson.name : `${unconnected.length} not connected`;
 
-          <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>
-            Connections ({selectedConns.length})
-          </div>
-          {selectedConns.length === 0
-            ? <div style={{ fontSize: 12, color: '#bbb' }}>None yet — click another person</div>
-            : selectedConns.map((c) => {
-                // Find the "other" person in each connection (not the selected one).
-                const oid = c.source === selectedId ? c.target : c.source;
-                const o   = people.find((p) => p.id === oid);
-                return o ? (
-                  <div key={c.id}
-                    style={{ fontSize: 12, padding: '3px 0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span>
-                      {o.name}
-                      {c.type === 'planned' && <span style={{ color: '#bbb' }}> (planned)</span>}
-                    </span>
-                    {!readOnly && (
-                      <button onClick={() => onDisconnect(c.id)}
-                        style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#ccc', fontSize: 14 }}>×</button>
-                    )}
-                  </div>
-                ) : null;
-              })
-          }
-        </div>
-      ) : unconnected.length > 0 ? (
-        <div style={{ width: 220, background: '#fffaf3', borderLeft: '1px solid #f0e6d8', padding: 16, overflow: 'auto', flexShrink: 0 }}>
-          <h4 style={{ margin: '0 0 6px', fontSize: 14, fontFamily: "'Newsreader',serif", color: '#c98a2e' }}>
-            Not Yet Connected
-          </h4>
-          <p style={{ fontSize: 11, color: '#bbb', margin: '0 0 8px' }}>
-            No connections in this session (excl. Intercede)
-          </p>
-          {unconnected
-            .sort((a, b) => (TIERS[a.tier]?.order ?? 0) - (TIERS[b.tier]?.order ?? 0))
-            .map((p) => (
-              <div key={p.id}
-                style={{ fontSize: 12, padding: '2px 0', display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}
-                onClick={() => setSelectedId(p.id)}>
-                <span style={{ fontSize: 9 }}>{p.gender === 'guys' ? '🧑' : '👩'}</span>
-                {p.name}
-                <span style={{ fontSize: 10, color: '#ccc', marginLeft: 'auto' }}>{TIERS[p.tier]?.label}</span>
+        if (panelCollapsed) {
+          return (
+            <div
+              onClick={() => setPanelCollapsed(false)}
+              style={{ width: 28, background: bg, borderLeft: `1px solid ${border}`,
+                       flexShrink: 0, display: 'flex', flexDirection: 'column',
+                       alignItems: 'center', paddingTop: 10, gap: 8, cursor: 'pointer' }}>
+              <span style={{ fontSize: 24, color: '#aaa', lineHeight: 1 }}>‹</span>
+              <span style={{ writingMode: 'vertical-rl', transform: 'rotate(180deg)',
+                             fontSize: 11, color: '#aaa', whiteSpace: 'nowrap',
+                             maxHeight: 160, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {label}
+              </span>
+            </div>
+          );
+        }
+
+        const collapseBtn = (
+          <button
+            onClick={() => setPanelCollapsed(true)}
+            title="Collapse panel"
+            style={{ background: 'none', border: 'none', cursor: 'pointer',
+                     color: '#bbb', fontSize: 26, lineHeight: 1, padding: 0 }}>
+            ›
+          </button>
+        );
+
+        return isPerson ? (
+          <div style={{ width: 250, background: bg, borderLeft: `1px solid ${border}`,
+                        padding: 16, overflow: 'auto', flexShrink: 0 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <h3 style={{ margin: 0, fontSize: 16, fontFamily: "'Newsreader',serif" }}>{selectedPerson.name}</h3>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                {collapseBtn}
               </div>
-            ))}
-        </div>
-      ) : null}
+            </div>
+            <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>
+              {TIERS[selectedPerson.tier]?.label}
+              {selectedPerson.tier === 'dgroup' && selectedPerson.groupId
+                ? ` · ${groups.find((g) => g.id === selectedPerson.groupId)?.name ?? ''}`
+                : ''}
+              {' · '}{selectedPerson.gender === 'guys' ? 'Guys' : 'Ladies'}
+            </div>
+            {selectedPerson.description && (
+              <p style={{ fontSize: 12, color: '#666', margin: '6px 0', fontStyle: 'italic' }}>
+                {selectedPerson.description}
+              </p>
+            )}
+            <button onClick={() => openEdit(selectedPerson)}
+              style={{ fontSize: 12, color: '#4a7fb5', background: 'none', border: 'none',
+                       cursor: 'pointer', padding: 0, marginBottom: 12 }}>
+              Edit details →
+            </button>
+
+            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>
+              Connections ({selectedConns.length})
+            </div>
+            {selectedConns.length === 0
+              ? <div style={{ fontSize: 12, color: '#bbb' }}>None yet — click another person</div>
+              : selectedConns.map((c) => {
+                  const oid = c.source === selectedId ? c.target : c.source;
+                  const o   = people.find((p) => p.id === oid);
+                  return o ? (
+                    <div key={c.id}
+                      style={{ fontSize: 12, padding: '3px 0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span>
+                        {o.name}
+                        {c.type === 'planned' && <span style={{ color: '#bbb' }}> (planned)</span>}
+                      </span>
+                      {!readOnly && (
+                        <button onClick={() => onDisconnect(c.id)}
+                          style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#ccc', fontSize: 14 }}>×</button>
+                      )}
+                    </div>
+                  ) : null;
+                })
+            }
+          </div>
+        ) : (
+          <div style={{ width: 220, background: bg, borderLeft: `1px solid ${border}`,
+                        padding: 16, overflow: 'auto', flexShrink: 0 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <h4 style={{ margin: 0, fontSize: 14, fontFamily: "'Newsreader',serif", color: '#c98a2e' }}>
+                Not Yet Connected
+              </h4>
+              {collapseBtn}
+            </div>
+            <p style={{ fontSize: 11, color: '#bbb', margin: '0 0 8px' }}>
+              No connections in this session (excl. Intercede)
+            </p>
+            {unconnected
+              .sort((a, b) => (TIERS[a.tier]?.order ?? 0) - (TIERS[b.tier]?.order ?? 0))
+              .map((p) => (
+                <div key={p.id}
+                  style={{ fontSize: 12, padding: '2px 0', display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}
+                  onClick={() => setSelectedId(p.id)}>
+                  <span style={{ fontSize: 9 }}>{p.gender === 'guys' ? '🧑' : '👩'}</span>
+                  {p.name}
+                  <span style={{ fontSize: 10, color: '#ccc', marginLeft: 'auto' }}>{TIERS[p.tier]?.label}</span>
+                </div>
+              ))}
+          </div>
+        );
+      })()}
 
       {/* ── Edit person modal ── */}
       {editTarget && (
