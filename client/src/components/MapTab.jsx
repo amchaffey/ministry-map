@@ -6,7 +6,9 @@
  * boxes, with curved connection lines between them. Supports:
  *   - Click-to-select a person, then click another to draw a connection
  *   - Click the selected person again to deselect
- *   - Drag-and-drop to move people between tiers and D-Groups, or reorder within them
+ *   - Drag-and-drop to move people between tiers and D-Groups
+ *   - Per-tier Reorder mode: click a person to select them, then use the ◀/▶
+ *     arrow buttons (or keyboard arrow keys) to shift them left or right
  *   - Pan and zoom the entire canvas via d3-zoom
  *   - A side panel showing connections for the selected person, or an
  *     "unconnected people" list when nothing is selected
@@ -33,9 +35,10 @@
  *      mouse moved more than DRAG_THRESHOLD px. `skipNextClick` ref tells the
  *      onClick handler to ignore the click that fires after a drag mouseup.
  *
- *   5. Person ordering — `personOrder` (array of IDs) stored in localStorage
- *      controls the order people appear within each tier/group. Drag-drop
- *      reorders this array; layout reads it to sort nodes.
+ *   5. Person ordering — `personOrder` (array of IDs) is derived from the
+ *      server-side `displayOrder` field on each person, so order is shared
+ *      across devices. Cross-tier drags and in-tier arrow reorders both update
+ *      it via `onReorderPeople` / `onMovePerson`.
  */
 
 import { useRef, useEffect, useState, useMemo, useCallback } from 'react';
@@ -43,15 +46,12 @@ import * as d3        from 'd3';
 import { GuyIcon, GalIcon } from './Icons.jsx';
 import Modal          from './Modal.jsx';
 import PersonForm     from './PersonForm.jsx';
-import { TIERS, CONN_COLORS, connColor } from '../../../shared/types.js';
+import { TIERS, connColor } from '../../../shared/types.js';
+import { computeMapLayout, PAD, PH } from '../utils/mapLayout.js';
 
 // ── Layout constants ──────────────────────────────────────────────────────────
-// Shared between the layout useMemo and drop-zone detection so the two stay
-// in sync. Think of these as compile-time constants (#define equivalents).
-const PAD          = 28;  // horizontal padding inside the SVG canvas
-const PW           = 68;  // cell width per person icon slot
-const PH           = 56;  // cell height per person icon slot
-const LABEL_W      = 90;  // width reserved for tier row labels on the left
+// PAD and PH are imported from utils/mapLayout.js so the PDF export utility can
+// share the same values. DRAG_THRESHOLD stays local — only MapTab needs it.
 const DRAG_THRESHOLD = 5; // pixels of movement before a mousedown becomes a drag
 
 // Reusable button style objects — module-scope so they aren't reallocated each render.
@@ -65,7 +65,9 @@ export default function MapTab({
   genderFilter,
   readOnly = false,
   onConnect, onDisconnect,
-  onUpdatePerson, onAddGroup, onRemoveGroup,
+  onUpdatePerson, onReorderPeople, onMovePerson,
+  onAddGroup, onRemoveGroup,
+  onExportMap,
 }) {
   // ── Refs ────────────────────────────────────────────────────────────────────
   // `useRef` stores a mutable value that persists across renders without
@@ -90,30 +92,27 @@ export default function MapTab({
   // is in progress, or null when idle. It drives the ghost icon position and
   // the drop-zone highlight. Using React state here (not a ref) because changes
   // to it need to trigger re-renders (to move the ghost icon and highlight zones).
-  const [dragState,      setDragState]      = useState(null);
-  const [hoverZone,      setHoverZone]      = useState(null);
-  const [panelCollapsed, setPanelCollapsed] = useState(false);
+  const [dragState,        setDragState]        = useState(null);
+  const [hoverZone,        setHoverZone]        = useState(null);
+  const [panelCollapsed,   setPanelCollapsed]   = useState(false);
+  const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
+  // When non-null, the map is in reorder mode for that tier.
+  const [reorderTier,         setReorderTier]         = useState(null);
+  // Person selected in reorder mode (shows left/right arrow buttons).
+  const [reorderSelectedId,   setReorderSelectedId]   = useState(null);
 
   // Refs for drag bookkeeping that must NOT trigger re-renders when changed:
   const hasDragMoved  = useRef(false);  // true once mouse moves > DRAG_THRESHOLD px
   const skipNextClick = useRef(false);  // set after a drag-end to consume the trailing click
 
   // ── Person display ordering ─────────────────────────────────────────────────
-  // personOrder is an array of person IDs that controls render order within
-  // each tier/group. Initialized from localStorage so it persists across reloads.
-  // The lazy initializer function `() => { ... }` passed to useState runs once
-  // at mount — like a static initializer in Rust.
-  const [personOrder, setPersonOrder] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('mm-order') || '[]'); }
-    catch { return []; }
-  });
-
-  // `useCallback` with `[]` deps — this function reference is stable for the
-  // lifetime of the component. Saves order both to React state and localStorage.
-  const saveOrder = useCallback((arr) => {
-    setPersonOrder(arr);
-    localStorage.setItem('mm-order', JSON.stringify(arr));
-  }, []);
+  // personOrder is derived from the server-side displayOrder field on each person.
+  // Derived from the server-side displayOrder field so order is shared across devices.
+  // Recomputes whenever the people prop changes (e.g. after a reorder API call).
+  const personOrder = useMemo(
+    () => [...people].sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0)).map((p) => p.id),
+    [people],
+  );
 
   // ── Live ref bundle (stale closure prevention) ──────────────────────────────
   // The global drag mousemove/mouseup handlers are registered inside a useEffect
@@ -128,7 +127,7 @@ export default function MapTab({
   // capturing values by copy.
   const live = useRef({});
   useEffect(() => {
-    live.current = { people, personOrder, selectedId, connectMode, onUpdatePerson, saveOrder };
+    live.current = { people, personOrder, selectedId, connectMode, onReorderPeople, onMovePerson, reorderTier, reorderSelectedId, genderFilter };
   }); // no dependency array = runs after every render
 
   // Auto-expand the side panel whenever the user clicks a person so the
@@ -186,98 +185,10 @@ export default function MapTab({
   // that only recomputes when its inputs change. Returns an object with:
   //   pos: { [personId]: {x, y}, ['__box_<groupId>']: {x,y,w,h,name}, ['__tier_<name>']: {y,rows} }
   //   height: total SVG height needed
-  const layout = useMemo(() => {
-    const W       = svgW;
-    const filtered = people.filter((p) => genderFilter === 'all' || p.gender === genderFilter);
-    const fGroups  = groups.filter((g) => genderFilter === 'all' || g.gender === genderFilter);
-    const pos = {};
-    let y = 16;
-
-    // oOf: returns the sort index of a person ID in personOrder (9999 = not in list → sorts last).
-    // sortP: sorts a people array by personOrder index.
-    const oOf   = (id) => { const i = personOrder.indexOf(id); return i === -1 ? 9999 : i; };
-    const sortP = (arr) => [...arr].sort((a, b) => oOf(a.id) - oOf(b.id));
-
-    // ── D-Group section ───────────────────────────────────────────────────────
-    const dgPeople = filtered.filter((p) => p.tier === 'dgroup');
-    if (fGroups.length > 0 && dgPeople.length > 0) {
-      y += 24;
-      const gap    = 16;
-      const availW = W - PAD * 2;
-      // Box width: divide available width equally among groups, clamped between 150–280px.
-      const boxW   = Math.min(280, Math.max(150,
-        (availW - gap * (fGroups.length - 1)) / Math.max(1, fGroups.length)));
-      let maxBoxH = 0;
-
-      fGroups.forEach((grp, gi) => {
-        const members = sortP(dgPeople.filter((p) => p.groupId === grp.id));
-        const boxX    = PAD + gi * (boxW + gap);
-        if (members.length === 0) {
-          pos[`__box_${grp.id}`] = { x: boxX, y, w: boxW, h: 52, name: grp.name, empty: true };
-          maxBoxH = Math.max(maxBoxH, 52);
-          return;
-        }
-        // Grid layout within box: target ~2–3 columns based on member count.
-        // `Math.ceil(Math.sqrt(n))` gives a near-square grid column count.
-        const cols  = Math.max(2, Math.min(3, Math.ceil(Math.sqrt(members.length))));
-        const rows  = Math.ceil(members.length / cols);
-        const h     = 30 + rows * PH + 8;
-        maxBoxH     = Math.max(maxBoxH, h);
-        const cellW = (boxW - 20) / cols;
-        members.forEach((p, pi) => {
-          pos[p.id] = {
-            x: boxX + 10 + cellW / 2 + (pi % cols) * cellW,
-            y: y + 34 + Math.floor(pi / cols) * PH,
-          };
-        });
-        pos[`__box_${grp.id}`] = { x: boxX, y, w: boxW, h, name: grp.name };
-      });
-
-      // People in dgroup tier but with no group assignment — shown in an "Unassigned" box.
-      const unassigned = sortP(
-        dgPeople.filter((p) => !p.groupId || !fGroups.find((g) => g.id === p.groupId)),
-      );
-      if (unassigned.length > 0) {
-        const gi   = fGroups.length;
-        const boxX = PAD + gi * (boxW + gap);
-        const cols = Math.max(2, Math.min(3, Math.ceil(Math.sqrt(unassigned.length))));
-        const rows = Math.ceil(unassigned.length / cols);
-        const h    = 30 + rows * PH + 8;
-        maxBoxH    = Math.max(maxBoxH, h);
-        const cellW = (boxW - 20) / cols;
-        unassigned.forEach((p, pi) => {
-          pos[p.id] = {
-            x: boxX + 10 + cellW / 2 + (pi % cols) * cellW,
-            y: y + 34 + Math.floor(pi / cols) * PH,
-          };
-        });
-        pos['__box_unassigned'] = { x: boxX, y, w: boxW, h, name: 'Unassigned' };
-      }
-
-      // Normalize all box heights to the tallest box in this row so the section
-      // has a consistent bottom edge. Object.keys() returns the property names
-      // of the `pos` object as an array — like getting the keys of a HashMap.
-      Object.keys(pos).filter((k) => k.startsWith('__box_')).forEach((k) => { pos[k].h = maxBoxH; });
-      y += maxBoxH + 24;
-    }
-
-    // ── Tier rows ─────────────────────────────────────────────────────────────
-    ['invest', 'involve', 'invite', 'intercede'].forEach((tier) => {
-      const tp   = sortP(filtered.filter((p) => p.tier === tier));
-      if (tp.length === 0 && tier !== 'involve') return; // always show Involve row
-      const cols = Math.max(1, Math.floor((W - PAD * 2 - LABEL_W) / PW));
-      const rows = Math.max(1, Math.ceil(tp.length / cols));
-      pos[`__tier_${tier}`] = { y, rows };
-      // `pi % cols` = column index (like modulo addressing in a flat array).
-      // `Math.floor(pi / cols)` = row index.
-      tp.forEach((p, pi) => {
-        pos[p.id] = { x: PAD + LABEL_W + (pi % cols) * PW + PW / 2, y: y + 12 + Math.floor(pi / cols) * PH };
-      });
-      y += rows * PH + 26;
-    });
-
-    return { pos, height: y + 30 };
-  }, [people, groups, genderFilter, svgW, personOrder]);
+  const layout = useMemo(
+    () => computeMapLayout(people, groups, genderFilter, svgW, personOrder),
+    [people, groups, genderFilter, svgW, personOrder],
+  );
 
   // Keep zonesRef in sync with the latest layout so drag handlers can read it.
   useEffect(() => {
@@ -337,7 +248,8 @@ export default function MapTab({
 
       if (hasDragMoved.current) {
         const [sx, sy] = clientToSVG(e.clientX, e.clientY);
-        setHoverZone(findZone(sx, sy));
+        const found = findZone(sx, sy);
+        setHoverZone(found);
       }
     };
 
@@ -351,8 +263,8 @@ export default function MapTab({
 
       if (!wasDrag || !ds) return;
 
-      // Suppress the click event that fires immediately after mouseup on the
-      // same element, so a drag-end doesn't accidentally select/connect a person.
+      // Suppress the click that fires after mouseup so a drag-end doesn't
+      // accidentally select/connect a person.
       skipNextClick.current = true;
       setTimeout(() => { skipNextClick.current = false; }, 150);
 
@@ -360,63 +272,45 @@ export default function MapTab({
       const zone     = findZone(sx, sy);
       if (!zone) return;
 
-      // Read current values from live ref — safe from stale closure since live
-      // is updated every render while this effect runs only when drag starts/stops.
-      const { people: ppl, personOrder: order, onUpdatePerson: updPerson, saveOrder: saveOrd } = live.current;
+      const { people: ppl, personOrder: order,
+              onMovePerson: movePerson } = live.current;
       const person = ppl.find((p) => p.id === ds.personId);
       if (!person) return;
 
-      // Persist the tier/group change if the drop zone differs from current placement.
+      // Move to destination zone, appending to end of the target group.
       const newGroupId = zone.groupId ?? '';
-      if (person.tier !== zone.tier || (person.groupId ?? '') !== newGroupId) {
-        updPerson(ds.personId, { tier: zone.tier, groupId: newGroupId });
-      }
+      const sameTier   = person.tier === zone.tier && (person.groupId ?? '') === newGroupId;
+      if (sameTier) return; // dropping back into the same zone is a no-op
 
-      // Compute where in the personOrder array to insert the dragged person.
-      // We determine which existing members are in the target zone, sort them
-      // by their current order, then find the nearest slot based on drop position.
-      const oOf = (id) => { const i = order.indexOf(id); return i === -1 ? 9999 : i; };
-      let zoneMembers;
-      if (zone.type === 'dgroup') {
-        zoneMembers = ppl
-          .filter((p) => p.id !== ds.personId && p.tier === 'dgroup'
-            && (zone.groupId ? p.groupId === zone.groupId : !p.groupId))
-          .sort((a, b) => oOf(a.id) - oOf(b.id));
+      // Compute newOrder from current (pre-move) data — no await needed because
+      // movePerson applies an optimistic state update atomically, so there is no
+      // intermediate render with the person in the wrong position.
+      const isBox = zone.type === 'dgroup';
+      const oOf   = (id) => { const i = order.indexOf(id); return i === -1 ? 9999 : i; };
+      const zoneMembers = ppl
+        .filter((p) => {
+          if (p.id === ds.personId) return false;
+          if (isBox) return p.tier === 'dgroup'
+            && (zone.groupId ? p.groupId === zone.groupId : !p.groupId);
+          return p.tier === zone.tier;
+        })
+        .sort((a, b) => oOf(a.id) - oOf(b.id));
+
+      const withoutDragged = order.filter((id) => id !== ds.personId);
+      let newOrder;
+      if (zoneMembers.length === 0) {
+        newOrder = [...withoutDragged, ds.personId];
       } else {
-        zoneMembers = ppl
-          .filter((p) => p.id !== ds.personId && p.tier === zone.tier)
-          .sort((a, b) => oOf(a.id) - oOf(b.id));
+        const lastId      = zoneMembers[zoneMembers.length - 1].id;
+        const insertAfter = withoutDragged.indexOf(lastId);
+        newOrder = [
+          ...withoutDragged.slice(0, insertAfter + 1),
+          ds.personId,
+          ...withoutDragged.slice(insertAfter + 1),
+        ];
       }
-
-      // Map drop coordinates to a grid cell index within the zone.
-      const isBox     = zone.type === 'dgroup';
-      const relX      = sx - zone.x - (isBox ? 10 : LABEL_W);
-      const relY      = sy - zone.y - (isBox ? 34 : 12);
-      const zW        = zone.w - (isBox ? 20 : LABEL_W);
-      const cols      = Math.max(1, Math.floor(zW / PW));
-      const dropCol   = Math.max(0, Math.min(cols - 1, Math.floor(relX / PW)));
-      const dropRow   = Math.max(0, Math.floor(relY / PH));
-      const insertIdx = Math.min(zoneMembers.length, dropRow * cols + dropCol);
-
-      // Splice the dragged person into the new position in the order array.
-      // `filter` removes the dragged ID first (like Vec::retain in Rust), then
-      // `splice` inserts it at the computed index (like Vec::insert).
-      const newOrder = order.filter((id) => id !== ds.personId);
-      if (zoneMembers.length === 0 || insertIdx >= zoneMembers.length) {
-        const lastId = zoneMembers[zoneMembers.length - 1]?.id;
-        if (lastId !== undefined) {
-          const pos = newOrder.indexOf(lastId);
-          newOrder.splice(pos + 1, 0, ds.personId);
-        } else {
-          newOrder.push(ds.personId);
-        }
-      } else {
-        const targetId = zoneMembers[insertIdx].id;
-        const pos = newOrder.indexOf(targetId);
-        if (pos >= 0) newOrder.splice(pos, 0, ds.personId);
-        else newOrder.push(ds.personId);
-      }
-      saveOrd(newOrder);
+      // Single call: optimistic update + concurrent API calls, no intermediate render.
+      movePerson(ds.personId, { tier: zone.tier, groupId: newGroupId }, newOrder);
     };
 
     // Disable text selection during drag so the cursor doesn't highlight text
@@ -432,26 +326,84 @@ export default function MapTab({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isDraggingActive]); // intentionally minimal — live values accessed via refs
 
+  // ── Arrow-based reorder helpers ─────────────────────────────────────────────
+
+  /**
+   * Moves `pid` one slot left or right within the active reorder tier, respecting
+   * the current gender filter so hidden people are never affected.
+   * Reads all live data from the ref to avoid stale closures.
+   */
+  const doReorderMove = useCallback((pid, direction) => {
+    const { personOrder: order, onReorderPeople: reorderPpl,
+            reorderTier: rt, people: ppl, genderFilter: gf } = live.current;
+    if (!rt) return;
+    const oOf = (id) => { const i = order.indexOf(id); return i === -1 ? 9999 : i; };
+    // Only consider visible (gender-filtered) members of the active tier.
+    const tierMembers = ppl
+      .filter((p) => p.tier === rt && (gf === 'all' || p.gender === gf))
+      .sort((a, b) => oOf(a.id) - oOf(b.id))
+      .map((p) => p.id);
+    const idx = tierMembers.indexOf(pid);
+    if (idx === -1) return;
+    const swapIdx = direction === 'left' ? idx - 1 : idx + 1;
+    if (swapIdx < 0 || swapIdx >= tierMembers.length) return;
+    // Swap positions in the full personOrder array — leaves other-gender and
+    // other-tier people in place.
+    const newOrder = [...order];
+    const posA = newOrder.indexOf(tierMembers[idx]);
+    const posB = newOrder.indexOf(tierMembers[swapIdx]);
+    [newOrder[posA], newOrder[posB]] = [newOrder[posB], newOrder[posA]];
+    reorderPpl(newOrder);
+  }, []); // empty deps — reads everything from live.current at call time
+
+  // Keyboard left/right arrows move the selected person while reorder mode is active.
+  useEffect(() => {
+    if (!reorderTier) return;
+    const onKey = (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      const pid = live.current.reorderSelectedId;
+      if (!pid) return;
+      e.preventDefault();
+      doReorderMove(pid, e.key === 'ArrowLeft' ? 'left' : 'right');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [reorderTier, doReorderMove]);
+
+  // Clear the reorder selection whenever reorder mode is turned off.
+  useEffect(() => {
+    if (!reorderTier) setReorderSelectedId(null);
+  }, [reorderTier]);
+
   // ── Person interaction handlers ─────────────────────────────────────────────
 
   /** Records the drag start position when the user presses down on a person node. */
   const handlePersonMouseDown = (e, pid) => {
     if (e.button !== 0) return; // ignore right-click and middle-click
+    if (readOnly) return;       // drag-and-drop requires an active session
+    if (reorderTier) return;    // reorder mode uses arrow buttons, not drag
     hasDragMoved.current = false;
     setDragState({ personId: pid, startCX: e.clientX, startCY: e.clientY, curCX: e.clientX, curCY: e.clientY });
   };
 
   /**
-   * Handles click on a person node — three cases:
+   * Handles click on a person node.
+   * In reorder mode: selects/deselects the person for arrow-based reordering.
+   * Otherwise:
    *   1. Same person as currently selected → deselect
    *   2. Different person, someone already selected → create a connection
    *   3. No one selected → select this person
-   *
-   * Reads selectedId from live.current (not the closed-over value) to avoid
-   * stale state after a rapid sequence of clicks.
    */
   const handlePersonClick = (pid) => {
     if (skipNextClick.current) { skipNextClick.current = false; return; }
+    if (reorderTier) {
+      // Only allow selecting people in the active reorder tier.
+      const p = people.find((fp) => fp.id === pid);
+      if (p && p.tier === reorderTier) {
+        setReorderSelectedId((prev) => (prev === pid ? null : pid));
+      }
+      return;
+    }
     const curSel = live.current.selectedId;
     if (pid === curSel) {
       setSelectedId(null);
@@ -489,7 +441,7 @@ export default function MapTab({
 
   // ── Render ──────────────────────────────────────────────────────────────────
   return (
-    <div style={{ display: 'flex', height: 'calc(100vh - 126px)', overflow: 'hidden' }}>
+    <div style={{ display: 'flex', height: '100%', overflow: 'hidden' }}>
 
       {/* Ghost icon: a floating copy of the dragged person's icon that follows
           the cursor. Rendered outside the SVG using `position: fixed` so it
@@ -509,17 +461,47 @@ export default function MapTab({
       {/* ── SVG canvas ── */}
       <div ref={svgWrap} style={{ flex: 1, overflow: 'hidden', position: 'relative' }}>
 
-        {/* Toolbar: floats above the SVG using absolute positioning + backdrop blur */}
-        <div style={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 5, padding: '8px 16px',
-                      background: 'rgba(250,248,245,0.92)', borderBottom: '1px solid #eee',
-                      display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap',
-                      backdropFilter: 'blur(6px)' }}>
-          <span style={{ fontSize: 12, color: '#999' }}>
-            {readOnly
-              ? 'Read-only view · click a person to see their connections'
-              : 'Click a person → click another to connect · Drag to rearrange'}
-          </span>
-          {!readOnly && (
+        {/* Export PDF button: shown when no session is active (read-only, no viewCtx).
+            Allows printing a clean map snapshot without connection lines. */}
+        {readOnly && onExportMap && (
+          <div style={{ position: 'absolute', top: 0, right: 0, zIndex: 5,
+                        padding: '6px 10px',
+                        background: 'rgba(250,248,245,0.92)', backdropFilter: 'blur(6px)',
+                        borderBottom: '1px solid #eee', borderLeft: '1px solid #eee',
+                        borderBottomLeftRadius: 8 }}>
+            <button onClick={onExportMap}
+              style={{ padding: '5px 14px', borderRadius: 16, border: '1px solid #ccc',
+                       background: '#fff', fontSize: 12, cursor: 'pointer', color: '#555',
+                       fontFamily: "'DM Sans',sans-serif" }}>
+              Export PDF
+            </button>
+          </div>
+        )}
+
+        {/* Toolbar: floats above the SVG. Hidden entirely in read-only mode.
+            Collapses to a minimal strip to free up map space on small screens. */}
+        {!readOnly && (toolbarCollapsed ? (
+          <div style={{ position: 'absolute', top: 0, right: 0, zIndex: 5,
+                        display: 'flex', gap: 6, padding: '6px 10px',
+                        background: 'rgba(250,248,245,0.92)', backdropFilter: 'blur(6px)',
+                        borderBottom: '1px solid #eee', borderLeft: '1px solid #eee',
+                        borderBottomLeftRadius: 8, alignItems: 'center' }}>
+            <button onClick={() => setToolbarCollapsed(false)}
+              title="Show toolbar"
+              style={{ padding: '5px 10px', borderRadius: 16, border: '1px solid #ccc',
+                       background: '#fff', fontSize: 12, cursor: 'pointer', color: '#666',
+                       fontFamily: "'DM Sans',sans-serif" }}>
+              Tools
+            </button>
+          </div>
+        ) : (
+          <div style={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 5, padding: '8px 16px',
+                        background: 'rgba(250,248,245,0.92)', borderBottom: '1px solid #eee',
+                        display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap',
+                        backdropFilter: 'blur(6px)' }}>
+            <span style={{ fontSize: 12, color: '#999' }}>
+              Click a person → click another to connect · Drag to change tier · Reorder button to rearrange within a tier
+            </span>
             <div style={{ display: 'flex', gap: 4, marginLeft: 'auto' }}>
               {['established', 'planned'].map((m) => (
                 <button key={m} onClick={() => setConnectMode(m)}
@@ -532,14 +514,21 @@ export default function MapTab({
                 </button>
               ))}
             </div>
-          )}
-          <button onClick={() => setShowGroupMgr(true)}
-            style={{ padding: '3px 12px', borderRadius: 16, border: '1px solid #ccc',
-                     background: '#fff', fontSize: 12, cursor: 'pointer', color: '#666',
-                     fontFamily: "'DM Sans',sans-serif" }}>
-            ⚙ Groups
-          </button>
-        </div>
+            <button onClick={() => setShowGroupMgr(true)}
+              style={{ padding: '3px 12px', borderRadius: 16, border: '1px solid #ccc',
+                       background: '#fff', fontSize: 12, cursor: 'pointer', color: '#666',
+                       fontFamily: "'DM Sans',sans-serif" }}>
+              ⚙ Groups
+            </button>
+            <button onClick={() => setToolbarCollapsed(true)}
+              title="Hide toolbar"
+              style={{ padding: '3px 8px', borderRadius: 16, border: '1px solid #ccc',
+                       background: '#fff', fontSize: 12, cursor: 'pointer', color: '#aaa',
+                       fontFamily: "'DM Sans',sans-serif" }}>
+              Hide
+            </button>
+          </div>
+        ))}
 
         <svg ref={svgRef} width={svgW} height={Math.max(520, layout.height)}
           style={{ background: '#faf8f5', cursor: dragState ? 'grabbing' : 'grab' }}>
@@ -582,39 +571,77 @@ export default function MapTab({
               const b       = layout.pos[k];
               const groupId = k === '__box_unassigned' ? null : k.replace('__box_', '');
               const isHover = hoverZone?.type === 'dgroup' && hoverZone?.groupId === groupId;
+              // D-groups dim only once a real drag has started (not on a bare click),
+              // or always when reorder mode is active (D-groups are never a reorder target).
+              const isDimmed = reorderTier !== null || (isDraggingActive && hasDragMoved.current && !isHover);
               return (
                 <g key={k}>
                   <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={10}
                     fill={isHover ? '#e8f4ee' : 'none'}
-                    stroke={isHover ? '#2d6a5a' : '#d0cdc6'}
-                    strokeWidth={isHover ? 2 : 1.2} />
+                    stroke={isHover ? '#2d6a5a' : isDimmed ? '#e2dfd9' : '#d0cdc6'}
+                    strokeWidth={isHover ? 2 : 1.2}
+                    opacity={isDimmed ? 0.5 : 1} />
                   <text x={b.x + 12} y={b.y + 18} fontSize={12} fontWeight={700}
-                    fill={b.empty ? '#bbb' : '#444'} fontFamily="'DM Sans',sans-serif">
+                    fill={b.empty ? '#bbb' : isDimmed ? '#bbb' : '#444'} fontFamily="'DM Sans',sans-serif">
                     {b.name}
                   </text>
                 </g>
               );
             })}
 
-            {/* Tier row labels and optional hover highlight band */}
+            {/* Tier row labels, dimming overlays, and reorder toggle buttons */}
             {Object.keys(layout.pos).filter((k) => k.startsWith('__tier_')).map((k) => {
-              const tier    = k.replace('__tier_', '');
-              const t       = layout.pos[k];
-              const isHover = hoverZone?.type === 'tier' && hoverZone?.tier === tier;
+              const tier         = k.replace('__tier_', '');
+              const t            = layout.pos[k];
+              const bandH        = t.rows * PH + 26;
+              const isHover      = hoverZone?.type === 'tier' && hoverZone?.tier === tier;
+              const isReordering = reorderTier === tier;
+              // Dim only once a real drag has started (not on a bare click),
+              // or always for non-active tiers in reorder mode.
+              const isDimmed = (isDraggingActive && hasDragMoved.current && !reorderTier && !isHover)
+                            || (reorderTier !== null && !isReordering);
               return (
                 <g key={k}>
-                  {isHover && (
-                    <rect x={PAD} y={t.y} width={svgW - PAD * 2} height={t.rows * PH + 26}
+                  {/* Hover highlight in normal drag mode */}
+                  {isHover && !reorderTier && (
+                    <rect x={PAD} y={t.y} width={svgW - PAD * 2} height={bandH}
                       fill="#e8f4ee" opacity={0.5} rx={6} />
                   )}
-                  <line x1={28} x2={svgW - 28} y1={t.y - 6} y2={t.y - 6} stroke="#e8e4de" strokeWidth={1} />
-                  <text x={32} y={t.y + 16} fontSize={14} fontWeight={700} fill="#555" fontFamily="'DM Sans',sans-serif">
+                  {/* Subtle highlight behind active reorder tier */}
+                  {isReordering && (
+                    <rect x={PAD} y={t.y} width={svgW - PAD * 2} height={bandH}
+                      fill="#e8f4ee" opacity={0.3} rx={6} />
+                  )}
+                  {/* Gray overlay on non-active zones */}
+                  {isDimmed && (
+                    <rect x={PAD} y={t.y} width={svgW - PAD * 2} height={bandH}
+                      fill="#f5f3f0" opacity={0.7} rx={6} style={{ pointerEvents: 'none' }} />
+                  )}
+                  <line x1={28} x2={svgW - 28} y1={t.y + t.rows * PH - 7} y2={t.y + t.rows * PH - 7}
+                    stroke="#e8e4de" strokeWidth={1} />
+                  <text x={32} y={t.y + 16} fontSize={14} fontWeight={700}
+                    fill={isDimmed ? '#bbb' : '#555'} fontFamily="'DM Sans',sans-serif">
                     {TIERS[tier]?.label}
                   </text>
                   {TIERS[tier]?.desc && (
-                    <text x={32} y={t.y + 31} fontSize={11} fill="#999" fontFamily="'DM Sans',sans-serif">
+                    <text x={32} y={t.y + 31} fontSize={11}
+                      fill={isDimmed ? '#ccc' : '#999'} fontFamily="'DM Sans',sans-serif">
                       {TIERS[tier].desc}
                     </text>
+                  )}
+                  {/* Reorder toggle button — hidden while dragging so it doesn't interfere */}
+                  {!readOnly && !(isDraggingActive && hasDragMoved.current) && (
+                    <g onClick={(e) => { e.stopPropagation(); setReorderTier(isReordering ? null : tier); }}
+                       style={{ cursor: 'pointer' }}>
+                      <rect x={32} y={t.y + 38} width={60} height={18} rx={4}
+                        fill={isReordering ? '#2d6a5a' : '#ede9e3'}
+                        stroke={isReordering ? '#2d6a5a' : '#ccc'}
+                        strokeWidth={1} />
+                      <text x={62} y={t.y + 51} textAnchor="middle" fontSize={10}
+                        fill={isReordering ? '#fff' : '#888'} fontFamily="'DM Sans',sans-serif">
+                        {isReordering ? '✓ Done' : 'Reorder'}
+                      </text>
+                    </g>
                   )}
                 </g>
               );
@@ -632,25 +659,73 @@ export default function MapTab({
               const n         = cc(p.id);
               const col       = connColor(n);
               const isSel     = p.id === selectedId;
+              const isReorderSel = p.id === reorderSelectedId;
               // While dragging, the original node fades to 25% opacity; the
               // ghost icon (rendered outside the SVG) takes its visual place.
               const isDragged = dragState?.personId === p.id && hasDragMoved.current;
+              // Dim nodes outside the active zone, but only once a real drag has
+              // started (not on a bare click) or when reorder mode is active.
+              const isDragVisible = isDraggingActive && hasDragMoved.current;
+              const inActiveZone = reorderTier
+                ? p.tier === reorderTier
+                : (isDragVisible && hoverZone)
+                  ? (hoverZone.type === 'tier'
+                      ? p.tier === hoverZone.tier
+                      : p.tier === 'dgroup'
+                        && (hoverZone.groupId ? p.groupId === hoverZone.groupId : !p.groupId))
+                  : true;
+              const dimNode = !isDragged && (isDragVisible || reorderTier !== null) && !inActiveZone;
+              // In reorder mode: pointer cursor for active tier, default for others.
+              const nodeCursor = reorderTier
+                ? (p.tier === reorderTier ? 'pointer' : 'default')
+                : isDragged ? 'grabbing' : 'grab';
+
+              // Compute left/right arrow visibility for the reorder-selected person.
+              let showLeftArrow = false, showRightArrow = false;
+              if (isReorderSel && reorderTier) {
+                const oOf = (id) => { const i = personOrder.indexOf(id); return i === -1 ? 9999 : i; };
+                const tierMembers = fPeople
+                  .filter((fp) => fp.tier === reorderTier)
+                  .sort((a, b) => oOf(a.id) - oOf(b.id));
+                const idx = tierMembers.findIndex((fp) => fp.id === p.id);
+                showLeftArrow  = idx > 0;
+                showRightArrow = idx < tierMembers.length - 1;
+              }
+
               return (
                 <g key={p.id}
                   className="person-node"
                   transform={`translate(${x},${y})`}
-                  style={{ cursor: isDragged ? 'grabbing' : 'grab', opacity: isDragged ? 0.25 : 1 }}
+                  style={{ cursor: nodeCursor, opacity: isDragged ? 0.25 : dimNode ? 0.2 : 1 }}
                   onMouseDown={(e) => handlePersonMouseDown(e, p.id)}
                   onClick={(e) => { e.stopPropagation(); handlePersonClick(p.id); }}>
-                  {/* Dashed selection ring — only rendered for the selected person */}
-                  {/* Invisible hit-area circle — gives a generous click/drag target
-                      without affecting the visual. Must come before the icon so it
-                      doesn't occlude the selection ring or icon path. */}
+                  {/* Connection-mode selection ring (green) */}
                   {isSel && <circle r={28} fill="#95c7b2" opacity={0.60} />}
+                  {/* Reorder-mode selection ring (amber) */}
+                  {isReorderSel && <circle r={28} fill="#f0a830" opacity={0.35} />}
+                  {/* Invisible hit-area circle — generous click/drag target */}
                   <circle r={22} fill="transparent" />
                   {p.gender === 'guys' ? <GuyIcon color={col} /> : <GalIcon color={col} />}
                   <text y={22} textAnchor="middle" fontSize={11.5} fontFamily="'DM Sans',sans-serif"
-                    fill="#333" fontWeight={isSel ? 700 : 500}>{p.name}</text>
+                    fill="#333" fontWeight={isSel || isReorderSel ? 700 : 500}>{p.name}</text>
+                  {/* Left arrow — moves person one slot earlier in this tier */}
+                  {showLeftArrow && (
+                    <g transform="translate(-36,0)" style={{ cursor: 'pointer' }}
+                       onClick={(e) => { e.stopPropagation(); doReorderMove(p.id, 'left'); }}>
+                      <circle r={11} fill="#2d6a5a" opacity={0.88} />
+                      <text textAnchor="middle" dominantBaseline="central"
+                        fontSize={13} fill="#fff" style={{ userSelect: 'none' }}>◀</text>
+                    </g>
+                  )}
+                  {/* Right arrow — moves person one slot later in this tier */}
+                  {showRightArrow && (
+                    <g transform="translate(36,0)" style={{ cursor: 'pointer' }}
+                       onClick={(e) => { e.stopPropagation(); doReorderMove(p.id, 'right'); }}>
+                      <circle r={11} fill="#2d6a5a" opacity={0.88} />
+                      <text textAnchor="middle" dominantBaseline="central"
+                        fontSize={13} fill="#fff" style={{ userSelect: 'none' }}>▶</text>
+                    </g>
+                  )}
                 </g>
               );
             })}
@@ -658,19 +733,6 @@ export default function MapTab({
           </g>
         </svg>
 
-        {/* Connection count legend */}
-        <div style={{ position: 'absolute', bottom: 12, left: 12, background: 'rgba(255,255,255,0.93)',
-                      borderRadius: 10, padding: '10px 14px', fontSize: 11,
-                      boxShadow: '0 2px 10px rgba(0,0,0,0.08)', display: 'flex', gap: 10,
-                      alignItems: 'center', flexWrap: 'wrap' }}>
-          <span style={{ fontWeight: 600, color: '#999', marginRight: 2 }}>Connections:</span>
-          {CONN_COLORS.map((c, i) => (
-            <span key={i} style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
-              <span style={{ width: 10, height: 10, borderRadius: 5, background: c, display: 'inline-block' }} />
-              {i === 0 ? '0' : i === CONN_COLORS.length - 1 ? `${i}+` : String(i)}
-            </span>
-          ))}
-        </div>
       </div>
 
       {/* ── Side panel ── */}
@@ -689,7 +751,7 @@ export default function MapTab({
               style={{ width: 28, background: bg, borderLeft: `1px solid ${border}`,
                        flexShrink: 0, display: 'flex', flexDirection: 'column',
                        alignItems: 'center', paddingTop: 10, gap: 8, cursor: 'pointer' }}>
-              <span style={{ fontSize: 24, color: '#aaa', lineHeight: 1 }}>‹</span>
+              <span style={{ fontSize: 18, color: '#aaa', lineHeight: 1 }}>≪</span>
               <span style={{ writingMode: 'vertical-rl', transform: 'rotate(180deg)',
                              fontSize: 11, color: '#aaa', whiteSpace: 'nowrap',
                              maxHeight: 160, overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -704,8 +766,8 @@ export default function MapTab({
             onClick={() => setPanelCollapsed(true)}
             title="Collapse panel"
             style={{ background: 'none', border: 'none', cursor: 'pointer',
-                     color: '#bbb', fontSize: 26, lineHeight: 1, padding: 0 }}>
-            ›
+                     color: '#bbb', fontSize: 12, lineHeight: 1, padding: 0 }}>
+            Hide
           </button>
         );
 
@@ -753,7 +815,7 @@ export default function MapTab({
                       </span>
                       {!readOnly && (
                         <button onClick={() => onDisconnect(c.id)}
-                          style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#ccc', fontSize: 14 }}>×</button>
+                          style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#bbb', fontSize: 20, lineHeight: 1, padding: '0 2px' }}>×</button>
                       )}
                     </div>
                   ) : null;

@@ -36,14 +36,15 @@ const router = Router();
  * through as JS null), use empty string instead. Like `.unwrap_or("")`.
  */
 const fmt = (row) => row && {
-  id:          row.id,
-  name:        row.name,
-  gender:      row.gender,
-  tier:        row.tier,
-  groupId:     row.group_id ?? '',
-  description: row.description ?? '',
-  createdAt:   toUTC(row.created_at),
-  updatedAt:   toUTC(row.updated_at),
+  id:           row.id,
+  name:         row.name,
+  gender:       row.gender,
+  tier:         row.tier,
+  groupId:      row.group_id ?? '',
+  description:  row.description ?? '',
+  displayOrder: row.display_order ?? 0,
+  createdAt:    toUTC(row.created_at),
+  updatedAt:    toUTC(row.updated_at),
 };
 
 // ── GET /api/people ───────────────────────────────────────────────────────────
@@ -56,9 +57,7 @@ router.get('/', (req, res) => {
   const params = [];
   if (req.query.gender) { sql += ' AND gender = ?'; params.push(req.query.gender); }
   if (req.query.tier)   { sql += ' AND tier = ?';   params.push(req.query.tier);   }
-  sql += ' ORDER BY name';
-  // `.all(...params)` runs the query and returns every matching row as an
-  // array. `.map(fmt)` transforms each row — like Rust's `.iter().map(fmt).collect()`.
+  sql += ' ORDER BY display_order, name';
   res.json(db.prepare(sql).all(...params).map(fmt));
 });
 
@@ -66,14 +65,33 @@ router.get('/', (req, res) => {
 // Creates a new person. `?.trim()` uses optional chaining: if `name` is null
 // or undefined, the expression short-circuits to undefined (falsy) rather than
 // throwing — like Rust's `name.as_deref().map(str::trim)`.
+// ── PATCH /api/people/reorder ─────────────────────────────────────────────────
+// Bulk-updates display_order for a list of people. Called by the client after
+// every drag-and-drop reorder so the order is persisted server-side (replacing
+// the old localStorage approach). Must be registered before /:id routes so that
+// 'reorder' is not captured as an id parameter.
+router.patch('/reorder', (req, res) => {
+  const { orders } = req.body;
+  if (!Array.isArray(orders)) return res.status(400).json({ error: 'orders array required' });
+  const stmt = db.prepare('UPDATE people SET display_order = ? WHERE id = ?');
+  for (const { id, displayOrder } of orders) {
+    stmt.run(displayOrder ?? 0, id);
+  }
+  res.json({ ok: true });
+});
+
 router.post('/', (req, res) => {
   const { name, gender, tier, groupId = '', description = '' } = req.body;
   if (!name?.trim()) return res.status(400).json({ error: 'name required' });
+  // Assign the next available display_order so new people always appear at the end.
+  const { next_order } = db.prepare(
+    'SELECT COALESCE(MAX(display_order), -1) + 1 AS next_order FROM people'
+  ).get();
   const id = uuid();
   db.prepare(
-    `INSERT INTO people (id, name, gender, tier, group_id, description)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(id, name.trim(), gender, tier, groupId || null, description);
+    `INSERT INTO people (id, name, gender, tier, group_id, description, display_order)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(id, name.trim(), gender, tier, groupId || null, description, next_order);
   // Re-fetch the just-inserted row so the response includes DB-generated
   // fields (created_at, updated_at) with their exact stored values.
   res.status(201).json(fmt(db.prepare('SELECT * FROM people WHERE id = ?').get(id)));

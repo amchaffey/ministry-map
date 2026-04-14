@@ -50,12 +50,11 @@ async function req(method, path, body) {
   return data;
 }
 
-// Convenience wrappers — thin aliases over `req` for each HTTP verb.
-// Arrow functions assigned to `const` — like Rust's `let get = |path| req("GET", path)`.
-const get  = (path)       => req('GET',    path);
-const post = (path, body) => req('POST',   path, body);
-const put  = (path, body) => req('PUT',    path, body);
-const del  = (path)       => req('DELETE', path);
+const get   = (path)       => req('GET',    path);
+const post  = (path, body) => req('POST',   path, body);
+const put   = (path, body) => req('PUT',    path, body);
+const patch = (path, body) => req('PATCH',  path, body);
+const del   = (path)       => req('DELETE', path);
 
 /**
  * The public API surface. Each property groups operations for one domain
@@ -71,6 +70,7 @@ export const api = {
     list:    (params = {}) => get(`/people?${new URLSearchParams(params)}`),
     create:  (data)        => post('/people', data),
     update:  (id, data)    => put(`/people/${id}`, data),
+    reorder: (orders)      => patch('/people/reorder', { orders }),
     remove:  (id)          => del(`/people/${id}`),
     history: (id)          => get(`/people/${id}/history`),
   },
@@ -87,7 +87,7 @@ export const api = {
     remove: (id)            => del(`/connections/${id}`),
   },
   actions: {
-    list:   (params = {}) => get(`/actions?${new URLSearchParams(params)}`),
+    list:   ({ sessionId, ...rest } = {}) => get(`/actions?${new URLSearchParams({ ...(sessionId ? { session_id: sessionId } : {}), ...rest })}`),
     create: (data)        => post('/actions', data),
     update: (id, data)    => put(`/actions/${id}`, data),
     remove: (id)          => del(`/actions/${id}`),
@@ -97,6 +97,7 @@ export const api = {
     active: ()         => get('/sessions/active'),
     get:    (id)       => get(`/sessions/${id}`),
     start:  (data)     => post('/sessions', data),
+    merge:  (data)     => post('/sessions/merge', data),
     update: (id, data) => put(`/sessions/${id}`, data),
     close:  (id)       => put(`/sessions/${id}`, { status: 'closed' }),
     addNote:(id, note) => post(`/sessions/${id}/note`, { note }),

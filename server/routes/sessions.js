@@ -120,6 +120,57 @@ router.get('/:id', (req, res) => {
   });
 });
 
+// ── POST /api/sessions/merge ──────────────────────────────────────────────────
+// Creates a new closed session that combines the connections and action items
+// from two or more past sessions. Connections are deduped by canonical pair
+// (sorted source+target); when the same pair appears in multiple sessions,
+// 'established' beats 'planned'. Action items are copied as-is (no dedup).
+// NOTE: registered before /:id routes so 'merge' is not captured as an id param.
+router.post('/merge', (req, res) => {
+  const { name = '', sessionIds } = req.body;
+  if (!Array.isArray(sessionIds) || sessionIds.length < 2) {
+    return res.status(400).json({ error: 'provide at least two sessionIds' });
+  }
+
+  const now = new Date();
+  const id  = uuid();
+  // Use the session-scoped key format to match what connections.js now generates,
+  // so merged connections never conflict with calendar-month rows or other sessions.
+  const monthKey = `session-${id}`;
+
+  db.prepare('INSERT INTO sessions (id, name, status, closed_at) VALUES (?, ?, ?, ?)')
+    .run(id, name, 'closed', now.toISOString());
+
+  // Gather all connections from the selected sessions.
+  const ph      = sessionIds.map(() => '?').join(',');
+  const allConns = db.prepare(`SELECT * FROM connections WHERE session_id IN (${ph})`).all(...sessionIds);
+
+  // Dedup by canonical (sorted) pair — prefer 'established' over 'planned'.
+  const best = new Map();
+  for (const c of allConns) {
+    const key = [c.source_id, c.target_id].sort().join('|');
+    if (!best.has(key) || c.type === 'established') best.set(key, c);
+  }
+
+  for (const c of best.values()) {
+    try {
+      db.prepare(
+        'INSERT INTO connections (id, source_id, target_id, type, session_id, month_key) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run(uuid(), c.source_id, c.target_id, c.type, id, monthKey);
+    } catch { /* skip if UNIQUE constraint fires for same-month pairs */ }
+  }
+
+  // Copy all action items (no dedup).
+  const allActions = db.prepare(`SELECT * FROM action_items WHERE session_id IN (${ph})`).all(...sessionIds);
+  for (const a of allActions) {
+    db.prepare(
+      'INSERT INTO action_items (id, person_id, text, status, due_date, session_id) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(uuid(), a.person_id, a.text, a.status, a.due_date ?? null, id);
+  }
+
+  res.status(201).json(fmtSession(db.prepare('SELECT * FROM sessions WHERE id = ?').get(id)));
+});
+
 // ── POST /api/sessions ────────────────────────────────────────────────────────
 // Starts a new meeting session. Only one session may be open at a time — this
 // is enforced here (application-level constraint, not a DB UNIQUE) because the

@@ -37,7 +37,7 @@ const bs  = { ...bp, background: '#e8e4df', color: '#3a3530' };
 // add" and "open fresh add modal" use the identical starting state.
 const BLANK = { name: '', gender: 'guys', tier: 'invest', description: '', groupId: '' };
 
-export default function PeopleTab({ people, groups, connections, genderFilter, onAdd, onUpdate, onDelete }) {
+export default function PeopleTab({ people, groups, connections, genderFilter, readOnly = false, onAdd, onUpdate, onDelete }) {
   const [search,     setSearch]     = useState('');
   const [tierFilter, setTierFilter] = useState('all');
   const [editTarget, setEditTarget] = useState(null);  // the person object being edited, or null
@@ -100,15 +100,15 @@ export default function PeopleTab({ people, groups, connections, genderFilter, o
           {Object.entries(TIERS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
         </select>
         <div style={{ flex: 1 }} />
-        <button
-          onClick={() => {
-            setShowAdd(true);
-            // Pre-select the active gender filter so new people default to
-            // the currently displayed gender, falling back to 'guys' for 'all'.
-            setForm({ ...BLANK, gender: genderFilter === 'all' ? 'guys' : genderFilter });
-          }}
-          style={bp}
-        >+ Add Person</button>
+        {!readOnly && (
+          <button
+            onClick={() => {
+              setShowAdd(true);
+              setForm({ ...BLANK, gender: genderFilter === 'all' ? 'guys' : genderFilter });
+            }}
+            style={bp}
+          >+ Add Person</button>
+        )}
       </div>
 
       {/* People table */}
@@ -145,19 +145,18 @@ export default function PeopleTab({ people, groups, connections, genderFilter, o
                              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {p.description || '—'}
                 </td>
-                <td style={{ padding: '9px 14px', whiteSpace: 'nowrap' }}>
-                  <button onClick={() => openEdit(p)}
-                    style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#4a7fb5', fontSize: 13 }}>
-                    Edit
-                  </button>
-                  {/* `confirm()` is a browser built-in blocking dialog — a quick
-                      guard against accidental deletes without building a custom
-                      confirmation modal. */}
-                  <button
-                    onClick={() => { if (confirm(`Remove ${p.name}?`)) onDelete(p.id); }}
-                    style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#c96b8b', fontSize: 13, marginLeft: 6 }}
-                  >×</button>
-                </td>
+                {!readOnly && (
+                  <td style={{ padding: '9px 14px', whiteSpace: 'nowrap' }}>
+                    <button onClick={() => openEdit(p)}
+                      style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#4a7fb5', fontSize: 13 }}>
+                      Edit
+                    </button>
+                    <button
+                      onClick={() => { if (confirm(`Remove ${p.name}?`)) onDelete(p.id); }}
+                      style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#c96b8b', fontSize: 13, marginLeft: 6 }}
+                    >Delete</button>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>

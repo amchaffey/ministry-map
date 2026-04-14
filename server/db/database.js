@@ -71,6 +71,21 @@ for (const table of ['connections', 'action_items']) {
   }
 }
 
+// Add display_order to people if missing, initialising existing rows by creation time
+// so the first run produces a stable, unique ordering with no gaps.
+const peopleCols = db.prepare('PRAGMA table_info(people)').all();
+if (!peopleCols.find((c) => c.name === 'display_order')) {
+  db.exec('ALTER TABLE people ADD COLUMN display_order INTEGER NOT NULL DEFAULT 0');
+  db.exec(`
+    UPDATE people
+    SET display_order = (
+      SELECT COUNT(*) FROM people AS p2
+      WHERE p2.created_at < people.created_at
+         OR (p2.created_at = people.created_at AND p2.id < people.id)
+    )
+  `);
+}
+
 // The `default` export makes `db` available to any file that does:
 //   import db from '../db/database.js';
 // Only one copy of this module exists in memory for the lifetime of the

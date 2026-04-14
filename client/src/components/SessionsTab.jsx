@@ -22,6 +22,8 @@
  * @param {function} onDelete      - Delete a session permanently
  */
 
+import { useState } from 'react';
+
 // ── Shared style constants ────────────────────────────────────────────────────
 const bp = { padding: '8px 20px', background: '#2d6a5a', color: '#fff', border: 'none',
              borderRadius: 8, fontSize: 14, cursor: 'pointer', fontFamily: "'DM Sans',sans-serif" };
@@ -55,7 +57,33 @@ function fmtDuration(startStr, endStr) {
   return `${Math.floor(mins / 60)}h ${mins % 60}m`;
 }
 
-export default function SessionsTab({ sessions, activeSession, viewCtx, onStart, onClose, onView, onEdit, onDelete }) {
+export default function SessionsTab({ sessions, activeSession, viewCtx, onStart, onClose, onView, onEdit, onDelete, onMerge, onExport }) {
+  const [starting,     setStarting]     = useState(false);
+  const [nameInput,    setNameInput]    = useState('');
+  const [selectedIds,  setSelectedIds]  = useState(new Set());
+  const [merging,      setMerging]      = useState(false);
+  const [mergeName,    setMergeName]    = useState('');
+
+  const toggleSelect = (id) =>
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      next.has(id) ? next.delete(id) : next.add(id);
+      return next;
+    });
+
+  const handleMergeConfirm = () => {
+    onMerge({ name: mergeName.trim(), sessionIds: [...selectedIds] });
+    setMerging(false);
+    setMergeName('');
+    setSelectedIds(new Set());
+  };
+
+  const handleConfirm = () => {
+    onStart(nameInput.trim());
+    setStarting(false);
+    setNameInput('');
+  };
+
   // Past sessions = all sessions that are closed (active session shown separately above).
   const pastSessions = sessions.filter((s) => s.status === 'closed');
 
@@ -72,7 +100,9 @@ export default function SessionsTab({ sessions, activeSession, viewCtx, onStart,
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
                 <span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: '50%',
                                background: '#2d6a5a', boxShadow: '0 0 0 3px #a8d5c2' }} />
-                <span style={{ fontWeight: 700, color: '#2d6a5a', fontSize: 15 }}>Session in Progress</span>
+                <span style={{ fontWeight: 700, color: '#2d6a5a', fontSize: 15 }}>
+                  {activeSession.name || 'Session in Progress'}
+                </span>
               </div>
               <div style={{ fontSize: 14, color: '#3a3530', marginBottom: 4 }}>
                 Started {fmtDateTime(activeSession.startedAt)}
@@ -100,9 +130,25 @@ export default function SessionsTab({ sessions, activeSession, viewCtx, onStart,
               The map will start blank and fill in as you record.
             </div>
           </div>
-          <button onClick={onStart} style={{ ...bp, whiteSpace: 'nowrap', flexShrink: 0 }}>
-            Start Session
-          </button>
+          {starting ? (
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexShrink: 0, flexWrap: 'wrap' }}>
+              <input
+                autoFocus
+                placeholder="Session name (e.g. Joe's D-Group)"
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') handleConfirm(); if (e.key === 'Escape') setStarting(false); }}
+                style={{ padding: '7px 12px', borderRadius: 6, border: '1px solid #ccc',
+                         fontSize: 14, width: 260, fontFamily: "'DM Sans',sans-serif" }}
+              />
+              <button onClick={handleConfirm} style={{ ...bp, whiteSpace: 'nowrap' }}>Start</button>
+              <button onClick={() => setStarting(false)} style={{ ...bSmall, whiteSpace: 'nowrap' }}>Cancel</button>
+            </div>
+          ) : (
+            <button onClick={() => setStarting(true)} style={{ ...bp, whiteSpace: 'nowrap', flexShrink: 0 }}>
+              Start Session
+            </button>
+          )}
         </div>
       )}
 
@@ -119,6 +165,48 @@ export default function SessionsTab({ sessions, activeSession, viewCtx, onStart,
         </h2>
       </div>
 
+      {/* ── Merge bar — shown when 2+ sessions are checked ── */}
+      {selectedIds.size >= 2 && (
+        <div style={{ background: '#f0f7ff', border: '1px solid #b3d4f5', borderRadius: 10,
+                      padding: '12px 16px', marginBottom: 12, display: 'flex',
+                      alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 14, color: '#2a5a8a', fontWeight: 600 }}>
+            {selectedIds.size} sessions selected
+          </span>
+          {merging ? (
+            <>
+              <input
+                autoFocus
+                placeholder="Name for merged session"
+                value={mergeName}
+                onChange={(e) => setMergeName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') handleMergeConfirm(); if (e.key === 'Escape') setMerging(false); }}
+                style={{ padding: '6px 12px', borderRadius: 6, border: '1px solid #b3d4f5',
+                         fontSize: 14, flex: 1, minWidth: 200, fontFamily: "'DM Sans',sans-serif" }}
+              />
+              <button onClick={handleMergeConfirm}
+                style={{ ...bp, background: '#2a5a8a', whiteSpace: 'nowrap' }}>
+                Merge
+              </button>
+              <button onClick={() => setMerging(false)} style={{ ...bSmall, whiteSpace: 'nowrap' }}>
+                Cancel
+              </button>
+            </>
+          ) : (
+            <>
+              <button onClick={() => setMerging(true)}
+                style={{ ...bp, background: '#2a5a8a', whiteSpace: 'nowrap' }}>
+                Merge Selected →
+              </button>
+              <button onClick={() => setSelectedIds(new Set())}
+                style={{ ...bSmall, whiteSpace: 'nowrap' }}>
+                Clear
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
       {pastSessions.length === 0 && (
         <div style={{ padding: 40, textAlign: 'center', color: '#bbb', background: '#fff',
                       borderRadius: 10, fontSize: 14 }}>
@@ -128,23 +216,33 @@ export default function SessionsTab({ sessions, activeSession, viewCtx, onStart,
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         {pastSessions.map((s) => {
-          const isViewing = viewCtx?.session?.id === s.id;
-          const duration  = fmtDuration(s.startedAt, s.closedAt);
+          const isViewing  = viewCtx?.session?.id === s.id;
+          const isSelected = selectedIds.has(s.id);
+          const duration   = fmtDuration(s.startedAt, s.closedAt);
 
           return (
             <div key={s.id} style={{
               background: '#fff', borderRadius: 10, overflow: 'hidden',
               boxShadow: '0 1px 3px rgba(0,0,0,0.06)',
-              border: isViewing ? '2px solid #2d6a5a' : '1px solid #f0ede8',
+              border: isSelected  ? '2px solid #2a5a8a'
+                    : isViewing   ? '2px solid #2d6a5a'
+                    : '1px solid #f0ede8',
             }}>
               <div style={{ padding: '12px 16px', display: 'flex', alignItems: 'center', gap: 12 }}>
+
+                {/* Selection checkbox */}
+                <input type="checkbox" checked={isSelected} onChange={() => toggleSelect(s.id)}
+                  style={{ width: 16, height: 16, cursor: 'pointer', flexShrink: 0, accentColor: '#2a5a8a' }} />
 
                 {/* Session date/time */}
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontWeight: 600, fontSize: 14 }}>
-                    {fmtDateTime(s.startedAt)}
+                    {s.name || fmtDateTime(s.startedAt)}
                     {duration && <span style={{ marginLeft: 8, fontWeight: 400, color: '#999', fontSize: 13 }}>· {duration}</span>}
                   </div>
+                  {s.name && (
+                    <div style={{ fontSize: 12, color: '#aaa' }}>{fmtDateTime(s.startedAt)}</div>
+                  )}
                   <div style={{ fontSize: 12, color: '#aaa', marginTop: 2 }}>
                     Closed {fmtTime(s.closedAt)}
                     {s.connCount > 0 && <span style={{ marginLeft: 8 }}>· {s.connCount} connection{s.connCount !== 1 ? 's' : ''}</span>}
@@ -164,6 +262,7 @@ export default function SessionsTab({ sessions, activeSession, viewCtx, onStart,
                       <button onClick={() => onEdit(s)} style={bSmall}>Edit</button>
                     </>
                   )}
+                  <button onClick={() => onExport(s)} style={bSmall}>Export PDF</button>
                   <button
                     onClick={() => { if (confirm('Delete this session? Its connections and action items will be unlinked but not deleted.')) onDelete(s.id); }}
                     style={{ ...bSmall, color: '#c94545', borderColor: '#f5d0d0' }}>

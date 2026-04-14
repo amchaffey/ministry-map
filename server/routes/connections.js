@@ -66,7 +66,11 @@ router.post('/', (req, res) => {
   if (source === target) return res.status(400).json({ error: 'cannot connect person to themselves' });
 
   const now = new Date();
-  const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const calMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  // When a session is present, scope the key to that session so the same pair
+  // can be recorded across different sessions without hitting the UNIQUE constraint.
+  // Without a session the key is the calendar month (legacy behaviour).
+  const monthKey = sessionId ? `session-${sessionId}` : calMonth;
 
   // Normalize ordering so (A,B) and (B,A) map to the same stored row.
   // String comparison on UUIDs is deterministic — the "smaller" one is always
