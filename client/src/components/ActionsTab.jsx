@@ -30,10 +30,11 @@ const bp  = { padding: '8px 20px', background: '#2d6a5a', color: '#fff', border:
               borderRadius: 8, fontSize: 14, cursor: 'pointer', fontFamily: "'DM Sans',sans-serif" };
 const bs  = { ...bp, background: '#e8e4df', color: '#3a3530' };
 
-export default function ActionsTab({ actions, people, readOnly = false, onAdd, onToggle, onDelete }) {
-  // Local UI state — modal visibility and the controlled form values.
-  const [show, setShow] = useState(false);
-  const [form, setForm] = useState({ personId: '', text: '', dueDate: '' });
+export default function ActionsTab({ actions, people, readOnly = false, onAdd, onToggle, onUpdate, onDelete }) {
+  const [show,        setShow]        = useState(false);
+  const [form,        setForm]        = useState({ personId: '', text: '', dueDate: '' });
+  const [editingId,   setEditingId]   = useState(null);
+  const [editingText, setEditingText] = useState('');
 
   const handleAdd = () => {
     if (!form.text.trim()) return;
@@ -83,7 +84,27 @@ export default function ActionsTab({ actions, people, readOnly = false, onAdd, o
               />
               <div style={{ flex: 1 }}>
                 <div style={{ fontWeight: 500, textDecoration: a.status === 'done' ? 'line-through' : 'none' }}>
-                  {a.text}
+                  {!readOnly && editingId === a.id ? (
+                    <input
+                      autoFocus
+                      value={editingText}
+                      onChange={(e) => setEditingText(e.target.value)}
+                      onBlur={() => { onUpdate(a.id, { text: editingText.trim() }); setEditingId(null); }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') { onUpdate(a.id, { text: editingText.trim() }); setEditingId(null); }
+                        if (e.key === 'Escape') setEditingId(null);
+                      }}
+                      style={{ fontWeight: 500, fontSize: 14, fontFamily: "'DM Sans',sans-serif",
+                               border: 'none', borderBottom: '1px dashed #ccc', outline: 'none',
+                               background: 'transparent', width: '100%' }}
+                    />
+                  ) : (
+                    <span
+                      onClick={!readOnly ? () => { setEditingId(a.id); setEditingText(a.text); } : undefined}
+                      style={{ cursor: readOnly ? 'default' : 'text' }}>
+                      {a.text}
+                    </span>
+                  )}
                 </div>
                 <div style={{ fontSize: 12, color: '#999', marginTop: 2 }}>
                   {/* JSX expression: `<>…</>` is a fragment used inline here so

@@ -39,7 +39,6 @@ const fmt = (row) => row && {
   monthKey:  row.month_key,
   sessionId: row.session_id ?? null,
   note:      row.note ?? '',
-  createdBy: row.created_by ?? '',
   createdAt: toUTC(row.created_at),
 };
 
@@ -59,7 +58,7 @@ router.get('/', (req, res) => {
 // to compute or send it — it exists only to feed the legacy UNIQUE constraint
 // that prevents duplicate (source, target) pairs within the same month.
 router.post('/', (req, res) => {
-  const { source, target, type = 'established', sessionId = null, note = '', createdBy = '' } = req.body;
+  const { source, target, type = 'established', sessionId = null, note = '' } = req.body;
   if (!source || !target) {
     return res.status(400).json({ error: 'source and target required' });
   }
@@ -81,9 +80,9 @@ router.post('/', (req, res) => {
   const id = uuid();
   try {
     db.prepare(
-      `INSERT INTO connections (id, source_id, target_id, type, month_key, session_id, note, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, s, t, type, monthKey, sessionId || null, note, createdBy);
+      `INSERT INTO connections (id, source_id, target_id, type, month_key, session_id, note)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, s, t, type, monthKey, sessionId || null, note);
   } catch (err) {
     // SQLITE_CONSTRAINT_UNIQUE is the error code for a UNIQUE violation.
     // We handle this specifically to return a 409 Conflict instead of a

@@ -35,7 +35,6 @@ const fmt = (row) => row && {
   text:        row.text,
   status:      row.status,
   dueDate:     row.due_date ?? '',
-  createdBy:   row.created_by ?? '',
   createdAt:   toUTC(row.created_at),
   completedAt: toUTC(row.completed_at),
 };
@@ -57,13 +56,13 @@ router.get('/', (req, res) => {
 // `personId || null` and `sessionId || null` convert empty strings to SQL NULL
 // so FK constraints are not violated (empty strings are not valid UUID references).
 router.post('/', (req, res) => {
-  const { personId = '', sessionId = '', text, dueDate = '', createdBy = '' } = req.body;
+  const { personId = '', sessionId = '', text, dueDate = '' } = req.body;
   if (!text?.trim()) return res.status(400).json({ error: 'text required' });
   const id = uuid();
   db.prepare(
-    `INSERT INTO action_items (id, person_id, session_id, text, due_date, created_by)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(id, personId || null, sessionId || null, text.trim(), dueDate || null, createdBy);
+    `INSERT INTO action_items (id, person_id, session_id, text, due_date)
+     VALUES (?, ?, ?, ?, ?)`
+  ).run(id, personId || null, sessionId || null, text.trim(), dueDate || null);
   res.status(201).json(fmt(db.prepare('SELECT * FROM action_items WHERE id = ?').get(id)));
 });
 

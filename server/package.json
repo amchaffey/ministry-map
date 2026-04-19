@@ -2,7 +2,7 @@
   "name": "ministry-map-server",
   "type": "module",
   "scripts": {
-    "dev": "node --watch index.js",
+    "dev": "node --env-file=.env --watch index.js",
     "start": "node index.js",
     "seed": "node db/seed.js"
   },

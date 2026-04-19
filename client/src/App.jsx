@@ -54,6 +54,7 @@ export default function App() {
   const [loading,         setLoading]         = useState(true);
   const [error,           setError]           = useState(null);
   const [headerCollapsed, setHeaderCollapsed] = useState(false);
+  const [sessionPassword, setSessionPassword] = useState(() => sessionStorage.getItem('sessionPassword'));
 
   // ── Session state ─────────────────────────────────────────────────────────
   // activeSession: the currently open meeting session (null if none).
@@ -93,6 +94,17 @@ export default function App() {
       })
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
+  }, []);
+
+  // ── Validate stored session password on mount ─────────────────────────────
+  // Clears auth if the server rejects the stored password (e.g. it was changed).
+  useEffect(() => {
+    const stored = sessionStorage.getItem('sessionPassword');
+    if (!stored) return;
+    api.sessions.auth(stored).catch(() => {
+      sessionStorage.removeItem('sessionPassword');
+      setSessionPassword(null);
+    });
   }, []);
 
   // ── Session-edit guard ────────────────────────────────────────────────────
@@ -173,6 +185,12 @@ export default function App() {
     setPeople((prev) => prev.map((p) => (p.groupId === id ? { ...p, groupId: '' } : p)));
   }, [activeSession, viewCtx, requireSession]);
 
+  const handleRenameGroup = useCallback(async (id, name) => {
+    if (!requireSession(activeSession, viewCtx)) return;
+    const updated = await api.groups.update(id, { name });
+    setGroups((prev) => prev.map((g) => (g.id === id ? updated : g)));
+  }, [activeSession, viewCtx, requireSession]);
+
   // ── Connection handlers ───────────────────────────────────────────────────
   // `connections` and `people` are deps because this handler reads them directly.
   const handleConnect = useCallback(async (sourceId, targetId, type) => {
@@ -241,10 +259,15 @@ export default function App() {
     setActions((prev) => prev.filter((a) => a.id !== id));
   }, []);
 
+  const handleUpdateAction = useCallback(async (id, data) => {
+    const updated = await api.actions.update(id, data);
+    setActions((prev) => prev.map((a) => a.id === id ? updated : a));
+  }, []);
+
   // ── Session handlers ──────────────────────────────────────────────────────
-  const handleStartSession = useCallback(async (name = '') => {
+  const handleStartSession = useCallback(async ({ name = '' } = {}) => {
     try {
-      const session = await api.sessions.start({ name });
+      const session = await api.sessions.start({ name, password: sessionPassword });
       setActiveSession(session);
       // New session starts blank — clear any previous live data.
       setConnections([]);
@@ -252,9 +275,14 @@ export default function App() {
       // Refresh sessions list so the new session appears.
       setSessions(await api.sessions.list());
     } catch (err) {
-      console.error('Start session failed:', err);
+      if (err.status === 401) {
+        setSessionPassword(null);
+        alert('Incorrect password — please unlock again.');
+      } else {
+        console.error('Start session failed:', err);
+      }
     }
-  }, []);
+  }, [sessionPassword]);
 
   const handleCloseSession = useCallback(async () => {
     if (!activeSession) return;
@@ -294,9 +322,20 @@ export default function App() {
     }
   }, []);
 
+  const handleRenameSession = useCallback(async (id, name) => {
+    try {
+      const updated = await api.sessions.update(id, { name });
+      setViewCtx((prev) => prev ? { ...prev, session: { ...prev.session, name: updated.name } } : prev);
+      setSessions((prev) => prev.map((s) => s.id === id ? { ...s, name: updated.name } : s));
+    } catch (err) {
+      console.error('Rename failed:', err);
+    }
+  }, []);
+
   // Exit the view/edit overlay and return to live session data (or blank map).
   const handleExitView = useCallback(async () => {
     setViewCtx(null);
+    setTab('sessions');
     if (activeSession) {
       const [c, a] = await Promise.all([
         api.connections.list({ sessionId: activeSession.id }),
@@ -311,24 +350,44 @@ export default function App() {
   }, [activeSession]);
 
   const handleDeleteSession = useCallback(async (id) => {
-    await api.sessions.remove(id);
+    try {
+      await api.sessions.remove(id, sessionPassword);
+    } catch (err) {
+      if (err.status === 401) { setSessionPassword(null); alert('Incorrect password — please unlock again.'); return; }
+      throw err;
+    }
     setSessions(await api.sessions.list());
-    // If viewing/editing the deleted session, exit view mode.
     if (viewCtx?.session?.id === id) {
       setViewCtx(null);
       setConnections(activeSession ? await api.connections.list({ sessionId: activeSession.id }) : []);
       setActions(activeSession ? await api.actions.list({ sessionId: activeSession.id }) : []);
     }
-  }, [viewCtx, activeSession]);
+  }, [viewCtx, activeSession, sessionPassword]);
+
+  const handleDeleteSessions = useCallback(async (ids) => {
+    try {
+      await Promise.all(ids.map((id) => api.sessions.remove(id, sessionPassword)));
+    } catch (err) {
+      if (err.status === 401) { setSessionPassword(null); alert('Incorrect password — please unlock again.'); return; }
+      throw err;
+    }
+    setSessions(await api.sessions.list());
+    if (ids.includes(viewCtx?.session?.id)) {
+      setViewCtx(null);
+      setConnections(activeSession ? await api.connections.list({ sessionId: activeSession.id }) : []);
+      setActions(activeSession ? await api.actions.list({ sessionId: activeSession.id }) : []);
+    }
+  }, [viewCtx, activeSession, sessionPassword]);
 
   const handleMerge = useCallback(async ({ name, sessionIds }) => {
     try {
-      await api.sessions.merge({ name, sessionIds });
+      await api.sessions.merge({ name, sessionIds }, sessionPassword);
       setSessions(await api.sessions.list());
     } catch (err) {
-      console.error('Merge failed:', err);
+      if (err.status === 401) { setSessionPassword(null); alert('Incorrect password — please unlock again.'); }
+      else console.error('Merge failed:', err);
     }
-  }, []);
+  }, [sessionPassword]);
 
   const handleExport = useCallback(async (session) => {
     try {
@@ -484,15 +543,7 @@ export default function App() {
           <span style={{ opacity: 0.8 }}>·</span>
           <span>{sessionLabel(viewCtx.session)}</span>
           <div style={{ flex: 1 }} />
-          {viewCtx.mode === 'view' && (
-            <button
-              onClick={() => handleViewSession(viewCtx.session, 'edit')}
-              style={{ padding: '4px 14px', borderRadius: 6, cursor: 'pointer', fontSize: 13,
-                       border: '1px solid rgba(255,255,255,0.4)', background: 'rgba(255,255,255,0.15)',
-                       color: '#fff', fontFamily: "'DM Sans',sans-serif" }}>
-              Edit Session
-            </button>
-          )}
+
           <button
             onClick={handleExitView}
             style={{ padding: '4px 14px', borderRadius: 6, cursor: 'pointer', fontSize: 13,
@@ -521,6 +572,7 @@ export default function App() {
           onMovePerson={handleMovePerson}
           onAddGroup={handleAddGroup}
           onRemoveGroup={handleRemoveGroup}
+          onRenameGroup={handleRenameGroup}
           onExportMap={!activeSession && !viewCtx ? handleExportMap : undefined}
         />
       )}
@@ -545,6 +597,7 @@ export default function App() {
           readOnly={readOnly}
           onAdd={handleAddAction}
           onToggle={handleToggleAction}
+          onUpdate={handleUpdateAction}
           onDelete={handleDeleteAction}
         />
       )}
@@ -554,13 +607,29 @@ export default function App() {
           sessions={sessions}
           activeSession={activeSession}
           viewCtx={viewCtx}
+          isAuthenticated={sessionPassword !== null}
+          onAuthenticate={async (pw) => {
+            try {
+              await api.sessions.auth(pw);
+              sessionStorage.setItem('sessionPassword', pw);
+              setSessionPassword(pw);
+            } catch (err) {
+              alert(err.status === 401 ? 'Incorrect password.' : 'Could not verify password. Try again.');
+            }
+          }}
+          onDeauthenticate={() => {
+            sessionStorage.removeItem('sessionPassword');
+            setSessionPassword(null);
+          }}
           onStart={handleStartSession}
           onClose={handleCloseSession}
           onView={(s) => handleViewSession(s, 'view')}
           onEdit={(s) => handleViewSession(s, 'edit')}
           onDelete={handleDeleteSession}
+          onDeleteMultiple={handleDeleteSessions}
           onMerge={handleMerge}
           onExport={handleExport}
+          onRename={handleRenameSession}
         />
       )}
       {tab === 'help' && <HelpTab />}

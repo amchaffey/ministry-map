@@ -71,7 +71,6 @@ CREATE TABLE IF NOT EXISTS connections (
   type       TEXT NOT NULL CHECK (type IN ('established', 'planned')),
   month_key  TEXT NOT NULL,
   note       TEXT NOT NULL DEFAULT '',
-  created_by TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT (datetime('now')),
   UNIQUE(source_id, target_id, month_key)
 );
@@ -86,7 +85,6 @@ CREATE TABLE IF NOT EXISTS action_items (
   text         TEXT NOT NULL,
   status       TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done')),
   due_date     TEXT,
-  created_by   TEXT NOT NULL DEFAULT '',
   created_at   TEXT DEFAULT (datetime('now')),
   completed_at TEXT
 );
@@ -101,16 +99,6 @@ CREATE TABLE IF NOT EXISTS tier_history (
   old_tier   TEXT,
   new_tier   TEXT NOT NULL,
   changed_at TEXT DEFAULT (datetime('now'))
-);
-
--- ── Leaders ───────────────────────────────────────────────────────────────────
--- Reserved for future authentication. Stores a bcrypt hash of each leader's
--- PIN rather than the PIN itself (pin_hash TEXT). Not yet wired to any route.
-CREATE TABLE IF NOT EXISTS leaders (
-  id         TEXT PRIMARY KEY,
-  name       TEXT NOT NULL,
-  pin_hash   TEXT NOT NULL,
-  created_at TEXT DEFAULT (datetime('now'))
 );
 
 -- ── Sessions ──────────────────────────────────────────────────────────────────

@@ -41,6 +41,10 @@ import sessionsRouter    from './routes/sessions.js';
 const app  = express();
 const PORT = process.env.PORT || 3001;
 
+// Trust the reverse proxy (Fly.io) so req.ip reflects the real client IP
+// from X-Forwarded-For, which the rate limiter in routes/sessions.js uses.
+app.set('trust proxy', true);
+
 // ── Global middleware ─────────────────────────────────────────────────────────
 // Middleware functions run in order for every request before hitting a route.
 // Think of them as a pipeline of interceptors — each calls `next()` to hand

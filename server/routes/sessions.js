@@ -30,6 +30,43 @@ import { toUTC }              from '../db/utils.js';
 
 const router = Router();
 
+// In-memory rate limiter for password-gated endpoints. Keyed by client IP,
+// allowing up to MAX_ATTEMPTS failed password submissions per WINDOW_MS.
+// Resets on a successful check so legitimate use isn't throttled. A simple
+// Map is fine here — single-process Fly instance, audience measured in tens.
+const WINDOW_MS    = 15 * 60 * 1000;
+const MAX_ATTEMPTS = 10;
+const attempts     = new Map();
+
+const rateLimitKey = (req) => req.ip || req.socket?.remoteAddress || 'unknown';
+
+// Returns true if the request is authorised, or sends a 401/429 and returns false.
+// Skipped entirely when SESSION_PASSWORD is not set (local dev convenience).
+const checkPassword = (req, res) => {
+  const envPw = process.env.SESSION_PASSWORD;
+  if (!envPw) return true;
+
+  const key  = rateLimitKey(req);
+  const now  = Date.now();
+  const rec  = attempts.get(key);
+  if (rec && now - rec.first < WINDOW_MS && rec.count >= MAX_ATTEMPTS) {
+    res.status(429).json({ error: 'Too many attempts. Try again later.' });
+    return false;
+  }
+
+  if (req.body?.password !== envPw) {
+    const next = rec && now - rec.first < WINDOW_MS
+      ? { first: rec.first, count: rec.count + 1 }
+      : { first: now, count: 1 };
+    attempts.set(key, next);
+    res.status(401).json({ error: 'Incorrect password' });
+    return false;
+  }
+
+  attempts.delete(key);
+  return true;
+};
+
 // ── Row formatters ────────────────────────────────────────────────────────────
 // Translate DB snake_case to API camelCase. `?? null` keeps nullable timestamps
 // as null rather than converting to empty string — the client distinguishes
@@ -120,6 +157,14 @@ router.get('/:id', (req, res) => {
   });
 });
 
+// ── POST /api/sessions/auth ───────────────────────────────────────────────────
+// Validates the password without performing any mutation. Returns 200 { ok: true }
+// on success, 401 on failure. When SESSION_PASSWORD is not set, always returns 200.
+router.post('/auth', (req, res) => {
+  if (!checkPassword(req, res)) return;
+  res.json({ ok: true });
+});
+
 // ── POST /api/sessions/merge ──────────────────────────────────────────────────
 // Creates a new closed session that combines the connections and action items
 // from two or more past sessions. Connections are deduped by canonical pair
@@ -127,6 +172,7 @@ router.get('/:id', (req, res) => {
 // 'established' beats 'planned'. Action items are copied as-is (no dedup).
 // NOTE: registered before /:id routes so 'merge' is not captured as an id param.
 router.post('/merge', (req, res) => {
+  if (!checkPassword(req, res)) return;
   const { name = '', sessionIds } = req.body;
   if (!Array.isArray(sessionIds) || sessionIds.length < 2) {
     return res.status(400).json({ error: 'provide at least two sessionIds' });
@@ -176,12 +222,16 @@ router.post('/merge', (req, res) => {
 // is enforced here (application-level constraint, not a DB UNIQUE) because the
 // open session is identified by status='open', not by a key.
 router.post('/', (req, res) => {
+  if (!checkPassword(req, res)) return;
+
   const existing = db.prepare("SELECT id FROM sessions WHERE status = 'open'").get();
   if (existing) {
     return res.status(409).json({ error: 'a session is already open; close it before starting a new one' });
   }
 
-  const { name = '' } = req.body;
+  // `password` has already served its purpose in checkPassword — don't let it
+  // leak any further if the body is ever spread into another object.
+  const { password: _pw, name = '' } = req.body;
   const id = uuid();
   db.prepare('INSERT INTO sessions (id, name) VALUES (?, ?)').run(id, name);
   res.status(201).json(fmtSession(db.prepare('SELECT * FROM sessions WHERE id = ?').get(id)));
@@ -234,6 +284,7 @@ router.post('/:id/note', (req, res) => {
 // items with this session_id have their session_id set to NULL (ON DELETE SET
 // NULL) — they are not deleted, just de-scoped from the session.
 router.delete('/:id', (req, res) => {
+  if (!checkPassword(req, res)) return;
   const info = db.prepare('DELETE FROM sessions WHERE id = ?').run(req.params.id);
   if (info.changes === 0) return res.status(404).json({ error: 'session not found' });
   res.json({ ok: true });

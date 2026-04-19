@@ -46,7 +46,11 @@ async function req(method, path, body) {
   // message from the JSON body when available, otherwise fall back to a
   // generic description. Throwing here means callers get a rejected Promise,
   // which propagates naturally through `await` chains.
-  if (!res.ok) throw new Error(data.error ?? `${method} ${path} failed`);
+  if (!res.ok) {
+    const err = new Error(data.error ?? `${method} ${path} failed`);
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -54,7 +58,7 @@ const get   = (path)       => req('GET',    path);
 const post  = (path, body) => req('POST',   path, body);
 const put   = (path, body) => req('PUT',    path, body);
 const patch = (path, body) => req('PATCH',  path, body);
-const del   = (path)       => req('DELETE', path);
+const del   = (path, body) => req('DELETE', path, body);
 
 /**
  * The public API surface. Each property groups operations for one domain
@@ -96,11 +100,12 @@ export const api = {
     list:   ()         => get('/sessions'),
     active: ()         => get('/sessions/active'),
     get:    (id)       => get(`/sessions/${id}`),
+    auth:   (password) => post('/sessions/auth', { password }),
     start:  (data)     => post('/sessions', data),
-    merge:  (data)     => post('/sessions/merge', data),
-    update: (id, data) => put(`/sessions/${id}`, data),
-    close:  (id)       => put(`/sessions/${id}`, { status: 'closed' }),
-    addNote:(id, note) => post(`/sessions/${id}/note`, { note }),
-    remove: (id)       => del(`/sessions/${id}`),
+    merge:  (data, password)     => post('/sessions/merge', { ...data, password }),
+    update: (id, data)           => put(`/sessions/${id}`, data),
+    close:  (id)                 => put(`/sessions/${id}`, { status: 'closed' }),
+    addNote:(id, note)           => post(`/sessions/${id}/note`, { note }),
+    remove: (id, password)       => del(`/sessions/${id}`, { password }),
   },
 };

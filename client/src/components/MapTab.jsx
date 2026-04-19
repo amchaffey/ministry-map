@@ -66,7 +66,7 @@ export default function MapTab({
   readOnly = false,
   onConnect, onDisconnect,
   onUpdatePerson, onReorderPeople, onMovePerson,
-  onAddGroup, onRemoveGroup,
+  onAddGroup, onRemoveGroup, onRenameGroup,
   onExportMap,
 }) {
   // ── Refs ────────────────────────────────────────────────────────────────────
@@ -79,13 +79,17 @@ export default function MapTab({
 
   // ── React state ─────────────────────────────────────────────────────────────
   const [svgW,         setSvgW]         = useState(900);
+  const [svgContainerH, setSvgContainerH] = useState(600);
   const [selectedId,   setSelectedId]   = useState(null);
   const [connectMode,  setConnectMode]  = useState('established');
   const [showGroupMgr, setShowGroupMgr] = useState(false);
   const [editTarget,   setEditTarget]   = useState(null);
   const [form,         setForm]         = useState(BLANK);
-  const [newGroupName,   setNewGroupName]   = useState('');
-  const [newGroupGender, setNewGroupGender] = useState('guys');
+  const [newGroupName,    setNewGroupName]    = useState('');
+  const [newGroupGender,  setNewGroupGender]  = useState('guys');
+  const [showLines,       setShowLines]       = useState(false);
+  const [editingGroupId,  setEditingGroupId]  = useState(null);
+  const [editingGroupName, setEditingGroupName] = useState('');
 
   // ── Drag state ──────────────────────────────────────────────────────────────
   // dragState holds { personId, startCX, startCY, curCX, curCY } while a drag
@@ -130,9 +134,6 @@ export default function MapTab({
     live.current = { people, personOrder, selectedId, connectMode, onReorderPeople, onMovePerson, reorderTier, reorderSelectedId, genderFilter };
   }); // no dependency array = runs after every render
 
-  // Auto-expand the side panel whenever the user clicks a person so the
-  // connections list is always immediately visible after selection.
-  useEffect(() => { if (selectedId) setPanelCollapsed(false); }, [selectedId]);
 
   const zonesRef = useRef([]); // drop-zone bounding boxes, kept in sync with layout
 
@@ -143,9 +144,13 @@ export default function MapTab({
   // the component unmounts — like a Drop impl / RAII guard in Rust.
   useEffect(() => {
     if (!svgWrap.current) return;
-    const ro = new ResizeObserver(() => setSvgW(svgWrap.current.clientWidth || 900));
+    const measure = () => {
+      setSvgW(svgWrap.current.clientWidth || 900);
+      setSvgContainerH(svgWrap.current.clientHeight || 600);
+    };
+    const ro = new ResizeObserver(measure);
     ro.observe(svgWrap.current);
-    setSvgW(svgWrap.current.clientWidth || 900);
+    measure();
     return () => ro.disconnect();
   }, []);
 
@@ -391,8 +396,9 @@ export default function MapTab({
    * In reorder mode: selects/deselects the person for arrow-based reordering.
    * Otherwise:
    *   1. Same person as currently selected → deselect
-   *   2. Different person, someone already selected → create a connection
-   *   3. No one selected → select this person
+   *   2. Different person, someone already selected, already connected → remove connection
+   *   3. Different person, someone already selected, not connected → create a connection
+   *   4. No one selected → select this person
    */
   const handlePersonClick = (pid) => {
     if (skipNextClick.current) { skipNextClick.current = false; return; }
@@ -408,11 +414,17 @@ export default function MapTab({
     if (pid === curSel) {
       setSelectedId(null);
     } else if (curSel && !readOnly) {
-      // In read-only mode (viewing a past session), clicking a second person
-      // shows their connections but does not draw a new one.
-      onConnect(curSel, pid, live.current.connectMode);
-      // Intentionally does NOT deselect — source stays highlighted so the user
-      // can quickly connect the same person to multiple others in succession.
+      const existing = connections.find(
+        (c) => (c.source === curSel && c.target === pid) ||
+               (c.source === pid   && c.target === curSel),
+      );
+      if (existing) {
+        onDisconnect(existing.id);
+      } else {
+        onConnect(curSel, pid, live.current.connectMode);
+        // Intentionally does NOT deselect — source stays highlighted so the user
+        // can quickly connect the same person to multiple others in succession.
+      }
     } else {
       setSelectedId(pid);
     }
@@ -425,7 +437,8 @@ export default function MapTab({
   const selectedPerson = people.find((p) => p.id === selectedId);
   const selectedConns  = connections.filter((c) => c.source === selectedId || c.target === selectedId);
   // "Not yet connected" list: people with 0 connections, excluding Intercede tier (prayer-only).
-  const unconnected    = people.filter((p) => cc(p.id) === 0 && p.tier !== 'intercede');
+  const unconnected    = people.filter((p) => cc(p.id) === 0 && p.tier !== 'intercede'
+                           && (genderFilter === 'all' || p.gender === genderFilter));
   const dragPerson     = dragState ? people.find((p) => p.id === dragState.personId) : null;
 
   const openEdit     = (p) => {
@@ -459,22 +472,31 @@ export default function MapTab({
       )}
 
       {/* ── SVG canvas ── */}
-      <div ref={svgWrap} style={{ flex: 1, overflow: 'hidden', position: 'relative' }}>
+      <div ref={svgWrap} style={{ flex: 1, overflow: 'hidden', position: 'relative', background: '#faf8f5' }}>
 
-        {/* Export PDF button: shown when no session is active (read-only, no viewCtx).
-            Allows printing a clean map snapshot without connection lines. */}
-        {readOnly && onExportMap && (
+        {/* Read-only overlay: Show Lines toggle (always) + Export PDF (when no session active). */}
+        {readOnly && (
           <div style={{ position: 'absolute', top: 0, right: 0, zIndex: 5,
-                        padding: '6px 10px',
+                        padding: '6px 10px', display: 'flex', gap: 6, alignItems: 'center',
                         background: 'rgba(250,248,245,0.92)', backdropFilter: 'blur(6px)',
                         borderBottom: '1px solid #eee', borderLeft: '1px solid #eee',
                         borderBottomLeftRadius: 8 }}>
-            <button onClick={onExportMap}
-              style={{ padding: '5px 14px', borderRadius: 16, border: '1px solid #ccc',
-                       background: '#fff', fontSize: 12, cursor: 'pointer', color: '#555',
-                       fontFamily: "'DM Sans',sans-serif" }}>
-              Export PDF
+            <button onClick={() => setShowLines((v) => !v)}
+              style={{ padding: '5px 10px', borderRadius: 16, fontSize: 12, cursor: 'pointer',
+                       fontFamily: "'DM Sans',sans-serif",
+                       border: showLines ? '2px solid #2d6a5a' : '1px solid #ccc',
+                       background: showLines ? '#e6f2ed' : '#fff',
+                       color: showLines ? '#2d6a5a' : '#666' }}>
+              Show Lines
             </button>
+            {onExportMap && (
+              <button onClick={onExportMap}
+                style={{ padding: '5px 14px', borderRadius: 16, border: '1px solid #ccc',
+                         background: '#fff', fontSize: 12, cursor: 'pointer', color: '#555',
+                         fontFamily: "'DM Sans',sans-serif" }}>
+                Export PDF
+              </button>
+            )}
           </div>
         )}
 
@@ -492,6 +514,14 @@ export default function MapTab({
                        background: '#fff', fontSize: 12, cursor: 'pointer', color: '#666',
                        fontFamily: "'DM Sans',sans-serif" }}>
               Tools
+            </button>
+            <button onClick={() => setShowLines((v) => !v)}
+              style={{ padding: '5px 10px', borderRadius: 16, fontSize: 12, cursor: 'pointer',
+                       fontFamily: "'DM Sans',sans-serif",
+                       border: showLines ? '2px solid #2d6a5a' : '1px solid #ccc',
+                       background: showLines ? '#e6f2ed' : '#fff',
+                       color: showLines ? '#2d6a5a' : '#666' }}>
+              Show Lines
             </button>
           </div>
         ) : (
@@ -514,6 +544,14 @@ export default function MapTab({
                 </button>
               ))}
             </div>
+            <button onClick={() => setShowLines((v) => !v)}
+              style={{ padding: '3px 12px', borderRadius: 16, fontSize: 12, cursor: 'pointer',
+                       fontFamily: "'DM Sans',sans-serif",
+                       border: showLines ? '2px solid #2d6a5a' : '1px solid #ccc',
+                       background: showLines ? '#e6f2ed' : '#fff',
+                       color: showLines ? '#2d6a5a' : '#777' }}>
+              Show Lines
+            </button>
             <button onClick={() => setShowGroupMgr(true)}
               style={{ padding: '3px 12px', borderRadius: 16, border: '1px solid #ccc',
                        background: '#fff', fontSize: 12, cursor: 'pointer', color: '#666',
@@ -530,8 +568,8 @@ export default function MapTab({
           </div>
         ))}
 
-        <svg ref={svgRef} width={svgW} height={Math.max(520, layout.height)}
-          style={{ background: '#faf8f5', cursor: dragState ? 'grabbing' : 'grab' }}>
+        <svg ref={svgRef} width={svgW} height={Math.max(svgContainerH, layout.height)}
+          style={{ overflow: 'visible', cursor: dragState ? 'grabbing' : 'grab' }}>
           {/* pan-group: d3-zoom writes its transform here, panning/zooming everything inside */}
           <g className="pan-group">
 
@@ -539,7 +577,7 @@ export default function MapTab({
                 Each curve has a unique control point offset so parallel connections
                 between the same pair don't overlap. `ci % 4` and `ci % 2` vary
                 the offset direction and magnitude by connection index. */}
-            {fConns.map((c, ci) => {
+            {fConns.filter((c) => showLines || c.source === selectedId || c.target === selectedId).map((c, ci) => {
               const s = layout.pos[c.source], t = layout.pos[c.target];
               if (!s || !t) return null;
               const mx = (s.x + t.x) / 2, my = (s.y + t.y) / 2;
@@ -559,8 +597,7 @@ export default function MapTab({
                   strokeWidth={c.type === 'planned' ? 1.5 : 2}
                   strokeDasharray={c.type === 'planned' ? '5,4' : 'none'}
                   opacity={isSel ? 0.9 : 0.6}
-                  style={{ cursor: readOnly ? 'default' : 'pointer' }}
-                  onClick={(e) => { e.stopPropagation(); if (!readOnly && confirm('Remove this connection?')) onDisconnect(c.id); }}
+                  style={{ cursor: 'default', pointerEvents: 'none' }}
                 />
               );
             })}
@@ -862,24 +899,76 @@ export default function MapTab({
 
       {/* ── Group manager modal ── */}
       {showGroupMgr && (
-        <Modal title="Manage D-Groups" onClose={() => setShowGroupMgr(false)}>
+        <Modal title="Manage D-Groups" onClose={() => { setShowGroupMgr(false); setEditingGroupId(null); }}>
           <div style={{ marginBottom: 16 }}>
             {groups.map((g) => (
               <div key={g.id}
-                style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                         padding: '6px 0', borderBottom: '1px solid #f0ede8' }}>
-                <span>
-                  <span style={{ fontSize: 12, color: '#aaa' }}>{g.gender === 'guys' ? '🧑' : '👩'}</span>
-                  {' '}{g.name}
-                  <span style={{ fontSize: 11, color: '#bbb' }}>
-                    {' '}({people.filter((p) => p.groupId === g.id).length})
-                  </span>
+                style={{ display: 'flex', alignItems: 'center', gap: 8,
+                         padding: '8px 0', borderBottom: '1px solid #f0ede8' }}>
+                <span style={{ fontSize: 12, color: '#aaa', flexShrink: 0 }}>
+                  {g.gender === 'guys' ? '🧑' : '👩'}
                 </span>
-                <button
-                  onClick={() => { if (confirm(`Delete "${g.name}"?`)) onRemoveGroup(g.id); }}
-                  style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#c96b8b', fontSize: 14 }}>
-                  ×
-                </button>
+                {editingGroupId === g.id ? (
+                  <>
+                    <input
+                      autoFocus
+                      value={editingGroupName}
+                      onChange={(e) => setEditingGroupName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && editingGroupName.trim()) {
+                          onRenameGroup(g.id, editingGroupName.trim());
+                          setEditingGroupId(null);
+                        } else if (e.key === 'Escape') {
+                          setEditingGroupId(null);
+                        }
+                      }}
+                      style={{ flex: 1, padding: '4px 8px', border: '1px solid #2d6a5a',
+                               borderRadius: 6, fontSize: 14, fontFamily: "'DM Sans',sans-serif" }}
+                    />
+                    <button
+                      onClick={() => {
+                        if (editingGroupName.trim()) onRenameGroup(g.id, editingGroupName.trim());
+                        setEditingGroupId(null);
+                      }}
+                      style={{ padding: '4px 10px', background: '#2d6a5a', color: '#fff',
+                               border: 'none', borderRadius: 6, fontSize: 13, cursor: 'pointer',
+                               fontFamily: "'DM Sans',sans-serif", flexShrink: 0 }}>
+                      Save
+                    </button>
+                    <button
+                      onClick={() => setEditingGroupId(null)}
+                      style={{ padding: '4px 10px', background: '#e8e4df', color: '#3a3530',
+                               border: 'none', borderRadius: 6, fontSize: 13, cursor: 'pointer',
+                               fontFamily: "'DM Sans',sans-serif", flexShrink: 0 }}>
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span
+                      style={{ flex: 1, fontSize: 14 }}
+                      onDoubleClick={() => { setEditingGroupId(g.id); setEditingGroupName(g.name); }}>
+                      {g.name}
+                      <span style={{ fontSize: 11, color: '#bbb', marginLeft: 4 }}>
+                        ({people.filter((p) => p.groupId === g.id).length})
+                      </span>
+                    </span>
+                    <button
+                      onClick={() => { setEditingGroupId(g.id); setEditingGroupName(g.name); }}
+                      style={{ padding: '4px 10px', background: '#e8e4df', color: '#3a3530',
+                               border: 'none', borderRadius: 6, fontSize: 13, cursor: 'pointer',
+                               fontFamily: "'DM Sans',sans-serif", flexShrink: 0 }}>
+                      Rename
+                    </button>
+                    <button
+                      onClick={() => { if (confirm(`Delete "${g.name}"?`)) onRemoveGroup(g.id); }}
+                      style={{ padding: '4px 10px', background: '#c96b8b', color: '#fff',
+                               border: 'none', borderRadius: 6, fontSize: 13, cursor: 'pointer',
+                               fontFamily: "'DM Sans',sans-serif", flexShrink: 0 }}>
+                      Delete
+                    </button>
+                  </>
+                )}
               </div>
             ))}
             {groups.length === 0 && <div style={{ color: '#bbb', fontSize: 13, padding: 8 }}>No groups.</div>}
