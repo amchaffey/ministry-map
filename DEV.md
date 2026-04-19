@@ -34,7 +34,7 @@ The Vite dev server proxies `/api/*` → `http://localhost:3001`, so CORS is not
 /client          Vite + React frontend
   /src
     /api         fetch wrappers (api.people, api.groups, api.sessions, …)
-    /components  MapTab, PeopleTab, ActionsTab, SessionsTab, Modal, PersonForm, Icons
+    /components  MapTab, PeopleTab, ActionsTab, SessionsTab, HelpTab, Modal, PersonForm, Icons
     App.jsx      root component — state + handlers
     main.jsx     React entry point
   index.html
@@ -159,13 +159,21 @@ fly volumes list     # confirm the volume is mounted
 
 ### Environment variables
 
-| Variable        | Value in production       | Purpose                        |
-|-----------------|---------------------------|--------------------------------|
-| `NODE_ENV`      | `production`              | Enables static file serving    |
-| `DATABASE_PATH` | `/data/ministry.db`       | Points SQLite to the volume    |
-| `PORT`          | `8080`                    | Internal HTTP port             |
+| Variable          | Value in production       | Purpose                                      |
+|-------------------|---------------------------|----------------------------------------------|
+| `NODE_ENV`        | `production`              | Enables static file serving                  |
+| `DATABASE_PATH`   | `/data/ministry.db`       | Points SQLite to the volume                  |
+| `PORT`            | `8080`                    | Internal HTTP port                           |
+| `SESSION_PASSWORD`| your chosen password      | Gates session start/merge/delete (optional)  |
 
-These are set in `fly.toml` and the `Dockerfile` — no manual configuration needed.
+`NODE_ENV`, `DATABASE_PATH`, and `PORT` are set in `fly.toml` — no manual configuration needed.
+`SESSION_PASSWORD` must be set as a Fly secret:
+
+```bash
+fly secrets set SESSION_PASSWORD=your-password
+```
+
+Copy `server/.env.example` to `server/.env` to use a password in local development.
 
 ---
 
